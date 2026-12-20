@@ -1,0 +1,130 @@
+package st.core
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/** 지도 위 표시 하나 (loreden 데이터 그대로). x, y = 월드 지도(6144x4096) 픽셀 */
+@Serializable
+data class Marker(
+    val id: Long,
+    val k: String,
+    val s: String? = null,
+    val x: Double,
+    val y: Double,
+    val nm: String? = null,
+) {
+    /** 표시 종류 키. 전투·탐험·의뢰·출몰 구역은 세부 종류까지 나눠서 켜고 끔 */
+    val key: String get() = if (s != null && k in GameData.SPLIT) "$k:$s" else k
+}
+
+/** 지도 표시 종류. color = ARGB, square = 네모 모양, checkable = 체크 가능한 것(이동 장소는 아님) */
+data class Kind(val key: String, val name: String, val group: String, val color: Long,
+                val square: Boolean = false, val checkable: Boolean = true)
+
+/** 설정. PC판 state.json 의 settings 와 같은 이름을 쓴다 */
+@Serializable
+data class Settings(
+    var autoKinds: List<String> = listOf("chest"),
+    var showKinds: List<String> = listOf("chest", "lost-package", "collectible", "document", "teleporter", "fight:adversary"),
+    var running: Boolean = true,
+    var iconScan: Boolean = true,
+    var iconThreshold: Double = 0.72,
+    var iconMisses: Int = 3,
+    var iconZone: Double = 0.8,
+    var iconKindsOk: List<String> = emptyList(),
+    var mmScale: Double? = null,
+    var manualRadius: Double = 250.0,
+    var hideFound: Boolean = true,
+    var miniView: Boolean = true,
+    var miniMul: Double = 1.0,
+)
+
+@Serializable
+data class SavedState(
+    val found: List<Long> = emptyList(),
+    val settings: Settings = Settings(),
+)
+
+object GameData {
+    const val COLS = 12
+    const val ROWS = 8
+    const val TILE = 512
+    const val SITE = "https://loreden.org"
+    const val UA = "Mozilla/5.0 silver-tracker"
+    val CHEST_ICONS = listOf("chest_basic", "chest_fine", "chest_luxury", "chest_festive")
+    fun tileUrl(x: Int, y: Int) = "$SITE/sp-map/tiles/silvernia/4/${x}_${y}.webp"
+    fun dataUrl(name: String) = "$SITE/sp-map/silvernia.$name.json"
+    fun iconUrl(name: String) =
+        "https://raiderking.com/wp-content/uploads/2026/12/silver-palace-map-icons/pin-$name.png"
+
+    val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
+
+    /** 세부 종류(s)까지 나눠서 보는 종류 */
+    val SPLIT = setOf("fight", "task", "enemy-area", "quest")
+    /** 받아야 하는 데이터 파일 */
+    val DATA_FILES = listOf("loot", "move", "explore", "enemy")
+    // 파일마다 id 가 겹칠 수 있어 새로 넣은 파일은 id 앞자리를 띄움 (loot·move 는 예전 기록 그대로)
+    private val ID_OFFSET = mapOf("explore" to 10_000_000_000L, "enemy" to 20_000_000_000L)
+
+    /** files: 파일 이름 → 내용. 없는 파일은 건너뜀 */
+    fun parseMarkers(files: Map<String, String>): List<Marker> {
+        val known = KINDS.associateBy { it.key }
+        val out = ArrayList<Marker>()
+        for ((name, text) in files) {
+            val off = ID_OFFSET[name] ?: 0L
+            for (m in json.decodeFromString<List<Marker>>(text)) {
+                val mm = if (off != 0L) m.copy(id = m.id + off) else m
+                if (mm.key in known) out += mm
+            }
+        }
+        return out
+    }
+
+    fun parseMarkers(loot: String, move: String): List<Marker> = parseMarkers(mapOf("loot" to loot, "move" to move))
+
+    val KINDS = listOf(
+        Kind("chest", "보물상자", "보물·수집", 0xFFE8B54A),
+        Kind("lost-package", "분실 소포", "보물·수집", 0xFFC98A5A),
+        Kind("collectible", "수집품", "보물·수집", 0xFFB67EE8),
+        Kind("document", "문서", "보물·수집", 0xFF5CC6D8),
+        Kind("crate", "필드 상자(온스)", "보물·수집", 0xFF8F949E),
+        Kind("fight:adversary", "강적과 대결하기", "전투", 0xFFE5484D),
+        Kind("fight:clearance", "위험 구역 정리", "전투", 0xFFE07A5F),
+        Kind("fight:hostages", "인질 구출", "전투", 0xFFF2A65A),
+        Kind("fight:patrol", "위기 해결", "전투", 0xFFD9822B),
+        Kind("fight:response", "특무 대책", "전투", 0xFFC2410C),
+        Kind("fight:zone", "전투 구역", "전투", 0xFFB45309),
+        Kind("fight", "기타 전투", "전투", 0xFFA16207),
+        Kind("boss", "침식의 파도", "적", 0xFF9F1239, square = true),
+        Kind("enemy-area:werewolves", "늑대인간 출몰 구역", "적", 0xFF7C3AED),
+        Kind("enemy-area:wax", "밀랍 괴물 출몰 구역", "적", 0xFFA855F7),
+        Kind("enemy-area:witch", "마녀 출몰 구역", "적", 0xFFC026D3),
+        Kind("puzzle", "미니 퀴즈", "탐사", 0xFF22C55E),
+        Kind("task:voltacell", "폭주한 전류세포 포획", "탐사", 0xFF84CC16),
+        Kind("task:feline", "가출한 고양이", "탐사", 0xFF65A30D),
+        Kind("task:nightmare", "악몽 군체", "탐사", 0xFF4D7C0F),
+        Kind("task:equestrian", "승마", "탐사", 0xFFA3E635),
+        Kind("quest:main", "의뢰(메인)", "탐사", 0xFFFACC15),
+        Kind("quest:side", "의뢰(서브)", "탐사", 0xFFFDE68A),
+        Kind("quest:step", "의뢰 단계", "탐사", 0xFFD6D3D1),
+        Kind("gossip", "항간의 소문", "탐사", 0xFFF9A8D4),
+        Kind("mailbox", "우체통", "탐사", 0xFFF472B6),
+        Kind("duct", "통풍구", "탐사", 0xFF94A3B8),
+        Kind("teleporter", "텔레포터", "이동", 0xFF2F78FF, square = true, checkable = false),
+        Kind("dungeon", "던전", "이동", 0xFF1D4ED8, square = true, checkable = false),
+        Kind("landmark", "랜드마크", "이동", 0xFF60A5FA, square = true, checkable = false),
+        Kind("sewer-entry", "하수도 출입구", "이동", 0xFF0EA5E9, square = true, checkable = false),
+        Kind("place", "장소", "이동", 0xFF38BDF8, square = true, checkable = false),
+    )
+    val KIND_BY_KEY = KINDS.associateBy { it.key }
+    val KIND_NAMES = KINDS.associate { it.key to it.name }
+    fun kindOf(m: Marker) = KIND_BY_KEY[m.key]
+    fun nameOf(m: Marker) = KIND_NAMES[m.key] ?: m.k
+}
+
+/** 범위 안의 체크 안 된 표시들 (PC판 area.py 와 같은 기준) */
+fun idsInRect(markers: List<Marker>, x1: Double, y1: Double, x2: Double, y2: Double,
+              kinds: Set<String>, found: Set<Long>): List<Long> {
+    val l = minOf(x1, x2); val r = maxOf(x1, x2); val t = minOf(y1, y2); val b = maxOf(y1, y2)
+    return markers.filter { it.key in kinds && it.id !in found && it.x in l..r && it.y in t..b }.map { it.id }
+}

@@ -1,0 +1,198 @@
+package st.desktop
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.window.WindowDraggableArea
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPosition
+import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
+import kotlinx.coroutines.delay
+import st.core.GameData
+import java.io.File
+
+private val SIZES = listOf(DpSize(300.dp, 340.dp), DpSize(400.dp, 450.dp), DpSize(520.dp, 580.dp))
+val GOLD = Color(0xFFE8B54A)
+val PANEL = Color(0xFF16181E)
+
+fun main() {
+    AppState.start()
+    application {
+        val p = AppState.prefs
+        val state = rememberWindowState(
+            size = SIZES[p.sizeIdx.coerceIn(0, 2)],
+            position = p.win?.let { WindowPosition(it[0].dp, it[1].dp) } ?: WindowPosition(Alignment.TopEnd),
+        )
+        Window(
+            onCloseRequest = { AppState.core?.save(); AppState.savePrefs(); exitApplication() },
+            state = state, title = "실버팰리스 상자 트래커", undecorated = true, resizable = false,
+            alwaysOnTop = true, focusable = false,   // 눌러도 게임 포커스를 안 뺏음
+        ) {
+            LaunchedEffect(Unit) {
+                AppState.mainWindow = window
+                Win.makeNoActivate(window)
+                window.opacity = p.opacity
+            }
+            LaunchedEffect(state.position) {
+                val pos = state.position
+                if (pos is WindowPosition.Absolute) { p.win = listOf(pos.x.value.toInt(), pos.y.value.toInt()); AppState.savePrefs() }
+            }
+            MaterialTheme(colorScheme = darkColorScheme(primary = GOLD)) {
+                MainUi(onSize = { i -> p.sizeIdx = i; state.size = SIZES[i]; AppState.savePrefs() },
+                       onClose = { AppState.core?.save(); AppState.savePrefs(); exitApplication() },
+                       onOpacity = { o -> p.opacity = o; window.opacity = o; AppState.savePrefs() })
+            }
+        }
+        BigMapOverlay()
+    }
+}
+
+@Composable
+private fun androidx.compose.ui.window.FrameWindowScope.MainUi(onSize: (Int) -> Unit, onClose: () -> Unit, onOpacity: (Float) -> Unit) {
+    val v = AppState.version
+    val core = AppState.core
+    var showSettings by remember { mutableStateOf(false) }
+    val view = remember { MapViewState() }
+    Column(Modifier.fillMaxSize().background(PANEL)) {
+        // 위쪽 막대: 끌어서 창 옮기기
+        WindowDraggableArea {
+            Row(Modifier.fillMaxWidth().background(Color(0xFF0F1115)).padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("●", color = if (AppState.statusOk) Color(0xFF5AD278) else Color(0xFFC8A03C), fontSize = 11.sp)
+                Text(AppState.status, color = Color.LightGray, fontSize = 11.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                Text(if (core == null) "" else "${core.chestFound}/${core.chestTotal}".also { v }, color = GOLD, fontSize = 12.sp)
+                Btn(if (core?.settings?.running == true) "■ 감지" else "▶ 감지", core?.settings?.running == true) {
+                    core?.let { AppState.setRunning(!it.settings.running) }
+                }
+                Btn("◎", view.follow) { view.follow = !view.follow; if (view.follow) view.mini = false }
+                Btn("미니맵", view.mini) { view.mini = !view.mini; if (view.mini) view.follow = false }
+                Btn("⚙", showSettings) { showSettings = !showSettings }
+                Btn("✕", false) { onClose() }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            MapView(view)
+            if (showSettings) Settings(onSize, onOpacity)
+            Toast()
+        }
+    }
+}
+
+@Composable
+fun Btn(text: String, on: Boolean, onClick: () -> Unit) {
+    Box(Modifier.background(if (on) Color(0xFF3B5B32) else Color(0xFF2A2E38), RoundedCornerShape(5.dp))
+        .clickable { onClick() }.padding(horizontal = 6.dp, vertical = 2.dp)) {
+        Text(text, color = Color.White, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun Toast() {
+    val t = AppState.toast ?: return
+    LaunchedEffect(t) { delay(2500); if (AppState.toast == t) AppState.toast = null }
+    Box(Modifier.fillMaxSize().padding(10.dp), contentAlignment = Alignment.BottomCenter) {
+        Text(t.first, color = Color.White, fontSize = 12.sp,
+            modifier = Modifier.background(Color(0xDD000000), RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 6.dp))
+    }
+}
+
+@Composable
+private fun Settings(onSize: (Int) -> Unit, onOpacity: (Float) -> Unit) {
+    val core = AppState.core ?: return
+    val v = AppState.version
+    val s = core.settings
+    Column(Modifier.fillMaxSize().background(Color(0xF016181E)).verticalScroll(rememberScrollState()).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("설정", fontSize = 15.sp, color = Color.White)
+        Text("지도에 표시할 것", color = GOLD, fontSize = 12.sp)
+        Text("켜 둔 것만 트래커 지도와 게임 큰 지도(M)에 나와요. 이동 장소는 체크하지 않는 표시예요.", color = Color.Gray, fontSize = 11.sp)
+        for ((group, kinds) in GameData.KINDS.groupBy { it.group }) {
+            val on = kinds.count { it.key in s.showKinds.also { v } }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(top = 4.dp)) {
+                Text(group, color = Color.White, fontSize = 12.sp)
+                Text("$on/${kinds.size}", color = Color.Gray, fontSize = 11.sp)
+                Btn("모두 켜기", false) { s.showKinds = (s.showKinds + kinds.map { it.key }).distinct(); core.save(); AppState.version++ }
+                Btn("모두 끄기", false) { s.showKinds = s.showKinds - kinds.map { it.key }.toSet(); core.save(); AppState.version++ }
+            }
+            for (kd in kinds) {
+                val cnt = core.markers.count { it.key == kd.key }
+                if (cnt == 0) continue
+                val done = if (kd.checkable) core.markers.count { it.key == kd.key && it.id in core.found } else -1
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.height(28.dp)) {
+                    Checkbox(checked = kd.key in s.showKinds, onCheckedChange = { on ->
+                        s.showKinds = if (on) (s.showKinds + kd.key).distinct() else s.showKinds - kd.key
+                        core.save(); AppState.version++
+                    })
+                    Canvas(Modifier.width(10.dp).height(10.dp)) {
+                        if (kd.square) drawRect(Color(kd.color)) else drawCircle(Color(kd.color))
+                    }
+                    Text("  ${kd.name}", color = Color.LightGray, fontSize = 12.sp)
+                    Text(if (done >= 0) "  $done/$cnt" else "  $cnt", color = Color.Gray, fontSize = 11.sp)
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = s.hideFound, onCheckedChange = { s.hideFound = it; core.save(); AppState.version++ })
+            Text("체크한 곳 숨기기", color = Color.LightGray, fontSize = 12.sp)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = AppState.prefs.bigmapOverlay.also { v }, onCheckedChange = { AppState.prefs.bigmapOverlay = it; AppState.savePrefs(); AppState.version++ })
+            Text("게임 큰 지도(M) 위에 안 먹은 곳 점 표시 (점을 누르면 체크)", color = Color.LightGray, fontSize = 12.sp)
+        }
+        Text("창 크기", color = GOLD, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("작게", "보통", "크게").forEachIndexed { i, n -> Btn(n, AppState.prefs.sizeIdx == i) { onSize(i) } }
+        }
+        Text("창 투명도", color = GOLD, fontSize = 12.sp)
+        var op by remember { mutableStateOf(AppState.prefs.opacity) }
+        Slider(value = op, onValueChange = { op = it; onOpacity(it) }, valueRange = 0.3f..1f)
+        Text("미니맵", color = GOLD, fontSize = 12.sp)
+        Text("게임 미니맵 위치는 자동으로 찾아요. 위치가 이상하면 다시 찾게 하세요.", color = Color.Gray, fontSize = 11.sp)
+        Btn("미니맵 다시 찾기", false) { AppState.refindMinimap() }
+        Text("단축키 (게임 중에도 작동)", color = GOLD, fontSize = 12.sp)
+        Text("F8 근처 체크 · F9 되돌리기 · F10 자동 체크 켜기/끄기 · M 큰 지도 점 표시 · Esc 큰 지도 점 끄기\n" +
+            "Shift+끌기: 범위 체크 · 지도 점 클릭: 체크/해제 · 휠: 확대",
+            color = Color.LightGray, fontSize = 11.sp)
+        Text("기록", color = GOLD, fontSize = 12.sp)
+        Text("저장 위치: ${AppState.dir}", color = Color.Gray, fontSize = 11.sp)
+        Spacer(Modifier.height(4.dp))
+        Btn("파이썬 PC판 기록 가져오기", false) {
+            val f = listOf(File(AppState.dir, "python_state.json")).firstOrNull { it.exists() }
+            val n = f?.let { AppState.importPython(it) } ?: 0
+            AppState.toast(if (f == null) "가져올 기록 파일(python_state.json)이 없어요" else "기록 ${n}개를 가져왔어요")
+        }
+        Spacer(Modifier.width(1.dp))
+    }
+}

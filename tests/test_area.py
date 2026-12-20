@@ -65,6 +65,7 @@ class TrackerAreaCheck(unittest.TestCase):
         app.DATA = Path(self.tmp.name) / "data"
         app.CACHE = Path(self.tmp.name) / "cache"
         self.t = app.Tracker()
+        self.t.settings["show_kinds"] = ["chest", "teleporter"]   # 아래 테스트들은 상자만 보이는 상태 기준
         self.t.markers = MARKERS
         self.t.by_id = {m["id"]: m for m in MARKERS}
         self.pushed = []
@@ -115,10 +116,14 @@ class TrackerAreaCheck(unittest.TestCase):
         self.assertEqual(self.t.undo, [])
         self.assertFalse(self.t.state_file.exists())
 
-    def test_area_uses_auto_and_shown_kinds(self):
-        self.t.settings["auto_kinds"] = ["chest", "lost-package"]
-        self.t.settings["show_kinds"] = ["lost-package", "teleporter"]   # 상자는 지도에서 숨김
+    def test_area_uses_shown_kinds_not_auto_kinds(self):
+        self.t.settings["auto_kinds"] = ["chest"]                        # 자동 체크는 상자만이어도
+        self.t.settings["show_kinds"] = ["lost-package", "teleporter"]   # 지도에 보이는 분실 소포는 범위 체크됨
         self.assertEqual(self.t.check_area(50, 50, 200, 200), [4])
+
+    def test_area_all_shown_kinds_except_teleporter(self):
+        self.t.settings["show_kinds"] = ["chest", "lost-package", "teleporter"]
+        self.assertEqual(self.t.check_area(50, 50, 200, 200), [1, 2, 4, 6])
 
     def test_api_returns_count(self):
         self.assertEqual(app.Api(self.t).check_area(50, 50, 200, 200), 3)

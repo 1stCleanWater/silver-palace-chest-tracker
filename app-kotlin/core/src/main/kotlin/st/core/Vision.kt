@@ -1,0 +1,373 @@
+package st.core
+
+import org.opencv.calib3d.Calib3d
+import org.opencv.core.Core
+import org.opencv.core.CvType
+import org.opencv.core.Mat
+import org.opencv.core.MatOfDMatch
+import org.opencv.core.MatOfKeyPoint
+import org.opencv.core.MatOfPoint2f
+import org.opencv.core.Point
+import org.opencv.core.Rect
+import org.opencv.core.Scalar
+import org.opencv.core.Size
+import org.opencv.features2d.BFMatcher
+import org.opencv.features2d.FlannBasedMatcher
+import org.opencv.features2d.SIFT
+import org.opencv.imgproc.Imgproc
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.atan2
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/** 미니맵 → 월드 지도 위치를 찾은 결과. m: 미니맵 픽셀 → 월드, minv: 월드 → 미니맵 픽셀 (2x3 행 우선) */
+class Located(
+    val inliers: Int,
+    val scale: Double,      // 월드 px / 미니맵 px
+    val angle: Double,      // 미니맵이 돌아간 각도 (도)
+    val m: DoubleArray,
+    val minv: DoubleArray,
+) {
+    fun toWorld(u: Double, v: Double) = doubleArrayOf(m[0] * u + m[1] * v + m[2], m[3] * u + m[4] * v + m[5])
+    fun toMini(x: Double, y: Double) =
+        doubleArrayOf(minv[0] * x + minv[1] * y + minv[2], minv[3] * x + minv[4] * y + minv[5])
+}
+
+private fun Mat.toArray6(): DoubleArray = DoubleArray(6).also { get(0, 0, it) }
+
+private fun invert(m: DoubleArray): DoubleArray {
+    val a = Mat(2, 3, CvType.CV_64F).apply { put(0, 0, *m) }
+    val o = Mat()
+    Imgproc.invertAffineTransform(a, o)
+    return o.toArray6()
+}
+
+/**
+ * 월드 지도 전체(6144x4096)의 SIFT 특징점. PC판 vision.WorldMap 과 같은 방식.
+ * 특징점 파일은 처음 한 번 만들어 저장해 두고 다음부터 읽는다.
+ */
+class WorldMap private constructor(
+    private val pts: FloatArray,       // x0, y0, x1, y1, ...
+    private val descBytes: ByteArray,  // n x 128 (SIFT 값은 0~255 정수)
+) {
+    val size get() = pts.size / 2
+    private val desc32: Mat = Mat(size, 128, CvType.CV_8U).apply { put(0, 0, descBytes) }
+        .let { val f = Mat(); it.convertTo(f, CvType.CV_32F); it.release(); f }
+    private val sift = SIFT.create(0, 3, 0.02, 10.0, 1.6)
+    private val siftScreen by lazy { SIFT.create(1200, 3, 0.02, 10.0, 1.6) }
+    private val clahe = Imgproc.createCLAHE(2.0, Size(8.0, 8.0))
+    private val flann: FlannBasedMatcher by lazy {
+        FlannBasedMatcher.create().apply { add(listOf(desc32)); train() }
+    }
+    private val bf = BFMatcher.create(Core.NORM_L2, false)
+    var lastScale: Double? = null
+
+    /** 처음 위치를 찾을 때 쓰는 전체 검색 준비 (몇 초 걸려서 미리 해 둔다) */
+    fun warmUp() { flann.hashCode() }
+
+    fun save(file: File) {
+        val bb = ByteBuffer.allocate(8 + pts.size * 4 + descBytes.size).order(ByteOrder.LITTLE_ENDIAN)
+        bb.putInt(0x53544631).putInt(size)
+        pts.forEach { bb.putFloat(it) }
+        bb.put(descBytes)
+        file.parentFile?.mkdirs()
+        val tmp = File(file.path + ".tmp")
+        tmp.writeBytes(bb.array())
+        tmp.renameTo(file) || run { file.delete(); tmp.renameTo(file) }
+    }
+
+    private fun prep(gray: Mat): Mat = Mat().also { clahe.apply(gray, it) }
+
+    /** 미니맵 BGR 이미지 → 위치. 못 찾으면 null */
+    fun locate(bgr: Mat, round: Boolean = true, near: DoubleArray? = null,
+               nearRadius: Double = 700.0, minInliers: Int = 7): Located? {
+        if (bgr.empty()) return null
+        var gray = Mat().also { Imgproc.cvtColor(bgr, it, Imgproc.COLOR_BGR2GRAY) }
+        var up = 1.0
+        if (min(gray.rows(), gray.cols()) < 260) {   // 작은 미니맵은 키워야 특징점이 나온다
+            up = 260.0 / min(gray.rows(), gray.cols())
+            gray = Mat().also { Imgproc.resize(gray, it, Size(), up, up, Imgproc.INTER_CUBIC) }
+        }
+        gray = prep(gray)
+        val w = gray.cols(); val h = gray.rows()
+        val mask = Mat.zeros(h, w, CvType.CV_8U)
+        val c = Point(w / 2.0, h / 2.0)
+        if (round) {
+            Imgproc.ellipse(mask, c, Size(w * 0.46, h * 0.46), 0.0, 0.0, 360.0, Scalar(255.0), -1)
+        } else {
+            Imgproc.rectangle(mask, Point(w * 0.04, h * 0.04), Point(w * 0.96, h * 0.96), Scalar(255.0), -1)
+        }
+        Imgproc.circle(mask, c, (min(w, h) * 0.09).toInt(), Scalar(0.0), -1)   // 가운데 내 화살표는 지도에 없음
+        val kp = MatOfKeyPoint(); val de = Mat()
+        sift.detectAndCompute(gray, mask, kp, de)
+        val kps = kp.toArray()
+        if (de.empty() || kps.size < minInliers) return null
+
+        var res: Solved? = null
+        if (near != null) {
+            val idx = ArrayList<Int>()
+            for (i in 0 until size) {
+                if (hypot(pts[2 * i] - near[0], pts[2 * i + 1] - near[1]) < nearRadius) idx.add(i)
+            }
+            if (idx.size > 30) {
+                val sub = ByteArray(idx.size * 128)
+                idx.forEachIndexed { j, i -> System.arraycopy(descBytes, i * 128, sub, j * 128, 128) }
+                val sub32 = Mat().also { Mat(idx.size, 128, CvType.CV_8U).apply { put(0, 0, sub) }.convertTo(it, CvType.CV_32F) }
+                val matches = ArrayList<MatOfDMatch>()
+                bf.knnMatch(de, sub32, matches, 2)
+                res = solve(kps, matches, idx, w, h, minInliers, true)
+            }
+        }
+        if (res == null) {
+            val matches = ArrayList<MatOfDMatch>()
+            flann.knnMatch(de, matches, 2)
+            res = solve(kps, matches, null, w, h, minInliers, true)
+        }
+        res ?: return null
+        val m = res.m.copyOf()
+        m[0] *= up; m[1] *= up; m[3] *= up; m[4] *= up   // 키운 미니맵 → 원래 미니맵 픽셀 기준
+        val scale = res.scale * up
+        lastScale = scale
+        return Located(res.inliers, scale, res.angle, m, invert(m))
+    }
+
+    /** 게임 큰 지도 화면 → 화면 픽셀을 월드 좌표로 바꾸는 변환. 큰 지도가 아니면 null */
+    fun locateScreen(bgr: Mat, minInliers: Int = 25, maxW: Int = 960): Located? {
+        if (bgr.empty()) return null
+        val f = min(1.0, maxW.toDouble() / bgr.cols())
+        var gray = Mat().also { Imgproc.cvtColor(bgr, it, Imgproc.COLOR_BGR2GRAY) }
+        if (f < 1) gray = Mat().also { Imgproc.resize(gray, it, Size(), f, f, Imgproc.INTER_AREA) }
+        gray = prep(gray)
+        val kp = MatOfKeyPoint(); val de = Mat()
+        siftScreen.detectAndCompute(gray, Mat(), kp, de)
+        val kps = kp.toArray()
+        if (de.empty() || kps.size < minInliers) return null
+        val matches = ArrayList<MatOfDMatch>()
+        flann.knnMatch(de, matches, 2)
+        val res = solve(kps, matches, null, gray.cols(), gray.rows(), minInliers, false) ?: return null
+        val m = res.m.copyOf()
+        m[0] *= f; m[1] *= f; m[3] *= f; m[4] *= f
+        return Located(res.inliers, res.scale * f, res.angle, m, invert(m))
+    }
+
+    private class Solved(val inliers: Int, val scale: Double, val angle: Double, val m: DoubleArray)
+
+    private fun solve(kps: Array<org.opencv.core.KeyPoint>, matches: List<MatOfDMatch>, idx: List<Int>?,
+                      w: Int, h: Int, minInliers: Int, checkScale: Boolean): Solved? {
+        val src = ArrayList<Point>(); val dst = ArrayList<Point>()
+        for (mm in matches) {
+            val a = mm.toArray()
+            if (a.size == 2 && a[0].distance < 0.78 * a[1].distance) {
+                val t = if (idx == null) a[0].trainIdx else idx[a[0].trainIdx]
+                src.add(kps[a[0].queryIdx].pt)
+                dst.add(Point(pts[2 * t].toDouble(), pts[2 * t + 1].toDouble()))
+            }
+        }
+        if (src.size < minInliers) return null
+        val inl = Mat()
+        val mm = Calib3d.estimateAffinePartial2D(
+            MatOfPoint2f(*src.toTypedArray()), MatOfPoint2f(*dst.toTypedArray()),
+            inl, Calib3d.RANSAC, 12.0, 3000, 0.995, 10)
+        if (mm.empty()) return null
+        val n = Core.countNonZero(inl)
+        val m = mm.toArray6()
+        val scale = hypot(m[0], m[3])
+        if (n < minInliers || scale !in 0.02..30.0) return null
+        val ls = lastScale
+        if (checkScale && ls != null && n < 20) {   // 미니맵 배율은 거의 안 바뀌니 크게 다르면 오인식
+            val r = scale / ls
+            if (r > 1.8 || r < 0.55) return null
+        }
+        return Solved(n, scale, Math.toDegrees(atan2(m[3], m[0])), m)
+    }
+
+    companion object {
+        fun load(file: File): WorldMap? = runCatching {
+            val bb = ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+            require(bb.int == 0x53544631)
+            val n = bb.int
+            val pts = FloatArray(n * 2) { bb.float }
+            val desc = ByteArray(n * 128).also { bb.get(it) }
+            WorldMap(pts, desc)
+        }.getOrNull()
+
+        /** 월드 지도 전체(회색조) → 특징점. progress(done, total) */
+        fun build(gray: Mat, progress: (Int, Int) -> Unit = { _, _ -> }): WorldMap {
+            val sift = SIFT.create(0, 3, 0.02, 10.0, 1.6)
+            val clahe = Imgproc.createCLAHE(2.0, Size(8.0, 8.0))
+            val g = Mat().also { clahe.apply(gray, it) }
+            val T = 1024; val O = 64
+            val H = g.rows(); val W = g.cols()
+            val pts = ArrayList<Float>(400_000)
+            val out = java.io.ByteArrayOutputStream(200_000 * 128)
+            val total = ((H + T - 1) / T) * ((W + T - 1) / T)
+            var done = 0
+            for (y in 0 until H step T) for (x in 0 until W step T) {
+                val x0 = max(0, x - O); val y0 = max(0, y - O)
+                val tile = g.submat(Rect(x0, y0, min(W, x + T + O) - x0, min(H, y + T + O) - y0))
+                val kp = MatOfKeyPoint(); val de = Mat()
+                sift.detectAndCompute(tile, Mat(), kp, de)
+                if (!de.empty()) {
+                    val row = FloatArray(128)
+                    val b = ByteArray(128)
+                    kp.toArray().forEachIndexed { i, k ->
+                        val gx = k.pt.x + x0; val gy = k.pt.y + y0
+                        if (gx >= x && gx < x + T && gy >= y && gy < y + T) {   // 겹친 부분 중복 제거
+                            pts.add(gx.toFloat()); pts.add(gy.toFloat())
+                            de.get(i, 0, row)
+                            for (j in 0 until 128) b[j] = row[j].roundToInt().coerceIn(0, 255).toByte()
+                            out.write(b)
+                        }
+                    }
+                }
+                done++
+                progress(done, total)
+            }
+            return WorldMap(pts.toFloatArray(), out.toByteArray())
+        }
+    }
+}
+
+/** 미니맵에 상자 아이콘이 '있는지' 색까지 비교. PC판 vision.MinimapIcons 와 같은 방식 */
+class MinimapIcons {
+    private val builtin = HashMap<String, MutableList<Mat>>()                    // 원형 안쪽만
+    private class Raw(val img: Mat, val mask: Mat, val ratio: Double)
+    private val raw = HashMap<String, MutableList<Raw>>()
+
+    val hasAny get() = builtin.isNotEmpty() || raw.isNotEmpty()
+    fun knows(kind: String) = builtin.containsKey(kind) || raw.containsKey(kind)
+
+    /** Raider King 지도 핀(64x64, BGR) → 테두리 안쪽만 */
+    fun addBuiltin(kind: String, pinBgr: Mat) {
+        if (pinBgr.rows() < 52 || pinBgr.cols() < 52) return
+        builtin.getOrPut(kind) { ArrayList() }.add(pinBgr.submat(12, 52, 12, 52).clone())
+    }
+
+    /** 게임 미니맵에서 잘라 온 아이콘(BGR). refSide = 그 캡처 때 미니맵 영역 짧은 변 */
+    fun addRaw(kind: String, bgr: Mat, refSide: Double) {
+        val g = Mat().also { Imgproc.cvtColor(bgr, it, Imgproc.COLOR_BGR2GRAY) }
+        val m = Mat().also { Imgproc.threshold(g, it, 140.0, 255.0, Imgproc.THRESH_BINARY) }
+        Imgproc.dilate(m, m, Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(5.0, 5.0)))
+        raw.getOrPut(kind) { ArrayList() }.add(Raw(bgr.clone(), m, bgr.rows() / refSide))
+    }
+
+    private fun score(win: Mat, t: Mat, mask: Mat?): Double {
+        val r = Mat()
+        if (mask == null) Imgproc.matchTemplate(win, t, r, Imgproc.TM_CCOEFF_NORMED)
+        else Imgproc.matchTemplate(win, t, r, Imgproc.TM_CCOEFF_NORMED, mask)
+        Core.patchNaNs(r, 0.0)
+        val mm = Core.minMaxLoc(r)
+        return if (mm.maxVal.isFinite()) mm.maxVal else 0.0
+    }
+
+    private fun circleMask(sz: Int): Mat {
+        val m1 = Mat.zeros(sz, sz, CvType.CV_8U)
+        Imgproc.circle(m1, Point(sz / 2.0, sz / 2.0), (sz * 0.42).toInt(), Scalar(255.0), -1)
+        return Mat().also { Core.merge(listOf(m1, m1, m1), it) }
+    }
+
+    /** 미니맵 픽셀 (u, v) 근처(±slack)에서 아이콘 일치도(0~1). 아이콘을 모르는 종류면 null */
+    fun present(mini: Mat, u: Double, v: Double, slack: Int, kind: String): Double? {
+        val H = mini.rows(); val W = mini.cols()
+        val cands = ArrayList<Pair<Mat, Mat?>>()
+        val base = min(H, W) * SIZE_RATIO
+        builtin[kind]?.forEach { ic ->
+            for (f in doubleArrayOf(0.9, 1.0, 1.1)) {
+                val sz = max(8, (base * f).roundToInt())
+                val t = Mat().also { Imgproc.resize(ic, it, Size(sz.toDouble(), sz.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA) }
+                cands.add(t to circleMask(sz))
+            }
+        }
+        raw[kind]?.forEach { r ->
+            for (f in doubleArrayOf(0.9, 1.0, 1.1)) {
+                val k = min(H, W) * r.ratio * f / r.img.rows()
+                val sz = Size(max(8, (r.img.cols() * k).roundToInt()).toDouble(), max(8, (r.img.rows() * k).roundToInt()).toDouble())
+                val t = Mat().also { Imgproc.resize(r.img, it, sz, 0.0, 0.0, Imgproc.INTER_AREA) }
+                val m = Mat().also { Imgproc.resize(r.mask, it, sz, 0.0, 0.0, Imgproc.INTER_NEAREST) }
+                cands.add(t to Mat().also { Core.merge(listOf(m, m, m), it) })
+            }
+        }
+        if (cands.isEmpty()) return null
+        var best = 0.0
+        for ((t, mask) in cands) {
+            val th = t.rows(); val tw = t.cols()
+            val x0 = (u - tw / 2.0 - slack).toInt(); val y0 = (v - th / 2.0 - slack).toInt()
+            val x1 = (u + tw / 2.0 + slack).toInt(); val y1 = (v + th / 2.0 + slack).toInt()
+            if (x0 < 0 || y0 < 0 || x1 > W || y1 > H) continue
+            best = max(best, score(mini.submat(y0, y1, x0, x1), t, mask))
+        }
+        return best
+    }
+
+    companion object {
+        const val SIZE_RATIO = 0.154   // 아이콘 크기 / 미니맵 영역 짧은 변 (실제 게임 화면에서 잰 값)
+    }
+}
+
+object MiniVision {
+    /** 미니맵 가운데 근처의 금색 플레이어 화살표 중심 (u, v). 못 찾으면 null */
+    fun findArrow(bgr: Mat): DoubleArray? {
+        val h = bgr.rows(); val w = bgr.cols()
+        val hsv = Mat().also { Imgproc.cvtColor(bgr, it, Imgproc.COLOR_BGR2HSV) }
+        val m = Mat().also { Core.inRange(hsv, Scalar(12.0, 30.0, 200.0), Scalar(40.0, 200.0, 255.0), it) }
+        val zone = Mat.zeros(h, w, CvType.CV_8U)
+        Imgproc.circle(zone, Point(w / 2.0, h / 2.0), (min(w, h) * 0.28).toInt(), Scalar(255.0), -1)
+        Core.bitwise_and(m, zone, m)
+        Imgproc.morphologyEx(m, m, Imgproc.MORPH_CLOSE, Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0)))
+        val labels = Mat(); val stats = Mat(); val cent = Mat()
+        val n = Imgproc.connectedComponentsWithStats(m, labels, stats, cent)
+        if (n < 2) return null
+        fun st(i: Int, c: Int) = stats.get(i, c)[0].toInt()
+        var big = 1
+        for (i in 2 until n) if (st(i, Imgproc.CC_STAT_AREA) > st(big, Imgproc.CC_STAT_AREA)) big = i
+        if (st(big, Imgproc.CC_STAT_AREA) < 20) return null
+        var x0 = st(big, 0); var y0 = st(big, 1)
+        var x1 = x0 + st(big, 2); var y1 = y0 + st(big, 3)
+        val bc = cent.get(big, 0)[0] to cent.get(big, 1)[0]
+        for (i in 1 until n) {   // 화살표가 두 조각으로 보일 때 붙이기
+            if (i == big || st(i, Imgproc.CC_STAT_AREA) < 8) continue
+            if (hypot(cent.get(i, 0)[0] - bc.first, cent.get(i, 1)[0] - bc.second) < 16) {
+                x0 = min(x0, st(i, 0)); y0 = min(y0, st(i, 1))
+                x1 = max(x1, st(i, 0) + st(i, 2)); y1 = max(y1, st(i, 1) + st(i, 3))
+            }
+        }
+        if (max(x1 - x0, y1 - y0) > min(w, h) * 0.3) return null
+        return doubleArrayOf((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+    }
+
+    /**
+     * 게임 화면 전체에서 미니맵(둥근 지도)을 자동으로 찾는다. 폰마다 해상도·노치·UI 크기가 달라도 되게
+     * 왼쪽 위에서 원을 찾고, 그 안이 실제로 월드 지도와 맞는지 확인한 것 중 가장 확실한 걸 고른다.
+     */
+    fun findMinimap(screen: Mat, world: WorldMap): Rect? {
+        val W = screen.cols(); val H = screen.rows()
+        val short = min(W, H)
+        val rw = (W * 0.42).toInt(); val rh = (H * 0.55).toInt()
+        val region = screen.submat(0, rh, 0, rw)
+        val gray = Mat().also { Imgproc.cvtColor(region, it, Imgproc.COLOR_BGR2GRAY) }
+        Imgproc.medianBlur(gray, gray, 5)
+        val circles = Mat()
+        Imgproc.HoughCircles(gray, circles, Imgproc.HOUGH_GRADIENT, 1.5, short * 0.05,
+            120.0, 45.0, (short * 0.06).toInt(), (short * 0.22).toInt())
+        var best: Pair<Rect, Int>? = null
+        val tried = ArrayList<DoubleArray>()
+        for (i in 0 until min(circles.cols(), 12)) {
+            val c = circles.get(0, i) ?: continue
+            if (tried.any { hypot(it[0] - c[0], it[1] - c[1]) < c[2] * 0.15 && kotlin.math.abs(it[2] - c[2]) < c[2] * 0.1 }) continue
+            tried.add(c)
+            // 지도 원의 지름 ≒ 영역 짧은 변의 0.92 (PC판 영역 기준과 맞춤)
+            val side = (c[2] * 2 / 0.92).roundToInt()
+            val r = Rect((c[0] - side / 2.0).roundToInt(), (c[1] - side / 2.0).roundToInt(), side, side)
+            if (r.x < 0 || r.y < 0 || r.x + r.width > W || r.y + r.height > H) continue
+            world.lastScale = null
+            val loc = world.locate(screen.submat(r), true, minInliers = 12) ?: continue
+            if (best == null || loc.inliers > best.second) best = r to loc.inliers
+        }
+        world.lastScale = null
+        return best?.takeIf { it.second >= 15 }?.first
+    }
+}
