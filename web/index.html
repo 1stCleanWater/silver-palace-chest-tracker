@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>실버팰리스 상자 트래커</title>
+<style>
+  :root { --bg:#14161c; --panel:#1d2029ee; --line:#2f3442; --text:#e8e6df; --dim:#9a9caa; --gold:#e8b54a; --ok:#5fcf8a; --bad:#e2685d; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px "Malgun Gothic",system-ui,sans-serif; overflow:hidden; user-select:none; }
+  #bar { position:absolute; inset:0 0 auto 0; height:36px; display:flex; align-items:center; gap:6px; padding:0 8px; background:var(--panel); border-bottom:1px solid var(--line); z-index:5; }
+  #dot { width:9px; height:9px; border-radius:50%; background:var(--dim); flex:none; }
+  #dot.ok { background:var(--ok); } #dot.bad { background:var(--bad); }
+  #status { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--dim); }
+  #count { color:var(--gold); font-weight:700; white-space:nowrap; }
+  button { background:#2a2e3a; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:4px 8px; font:inherit; cursor:pointer; }
+  button:hover { background:#353a49; } button.on { background:#3d5a3f; border-color:#5fcf8a; }
+  #map { position:absolute; inset:36px 0 0 0; overflow:hidden; cursor:grab; background:#0c0d10; }
+  #map.drag { cursor:grabbing; }
+  #world { position:absolute; left:0; top:0; transform-origin:0 0; width:6144px; height:4096px; }
+  #world img.t { position:absolute; width:513px; height:513px; pointer-events:none; }
+  .mk { position:absolute; width:12px; height:12px; margin:-6px 0 0 -6px; border-radius:50%; border:2px solid #0008; transform:scale(var(--s)); cursor:pointer; }
+  .mk.chest { background:var(--gold); } .mk.lost-package { background:#c98a5a; } .mk.collectible { background:#b67ee8; }
+  .mk.document { background:#5cc6d8; } .mk.crate { background:#8f949e; width:9px; height:9px; margin:-4.5px 0 0 -4.5px; }
+  .mk.chest.safe { background:#e0703f; border-radius:3px; }  /* 도전자의 금고: 미니맵 자동 판단 안 됨 → F8 */
+  .mk.teleporter { background:#4f7fe0; border-radius:2px; cursor:default; }
+  .mk.found { opacity:.28; filter:grayscale(1); }
+  body.hidefound .mk.found:not(.flash) { display:none; }
+  .mk.found::after { content:"✓"; position:absolute; left:1px; top:-5px; font-size:11px; color:#fff; font-weight:900; }
+  .mk.flash { animation:fl 1.2s ease-out; }
+  @keyframes fl { 0% { box-shadow:0 0 0 0 #5fcf8acc; } 100% { box-shadow:0 0 0 18px #5fcf8a00; } }
+  #me { position:absolute; width:16px; height:16px; margin:-8px 0 0 -8px; border-radius:50%; background:#fff; border:3px solid #2f8cff; box-shadow:0 0 0 6px #2f8cff44; transform:scale(var(--s)); display:none; pointer-events:none; }
+  #me.stale { border-color:#888; box-shadow:none; }
+  #cross { position:absolute; left:50%; top:calc(50% + 18px); width:14px; height:14px; margin:-7px; pointer-events:none; opacity:.5; display:none; }
+  #cross::before,#cross::after { content:""; position:absolute; background:#fff; } #cross::before { left:6px; top:0; width:2px; height:14px; } #cross::after { top:6px; left:0; height:2px; width:14px; }
+  #toasts { position:absolute; left:8px; right:8px; bottom:8px; display:flex; flex-direction:column; gap:4px; align-items:flex-start; z-index:6; pointer-events:none; }
+  .toast { background:#000c; border:1px solid var(--line); padding:5px 9px; border-radius:6px; animation:fade 3.5s forwards; }
+  @keyframes fade { 0%,80% { opacity:1; } 100% { opacity:0; } }
+  #panel { position:absolute; inset:36px 0 0 auto; width:min(340px,100%); background:var(--panel); border-left:1px solid var(--line); overflow:auto; padding:10px 12px 20px; z-index:7; display:none; user-select:text; }
+  #panel.open { display:block; }
+  h3 { margin:14px 0 6px; font-size:12px; color:var(--gold); letter-spacing:.5px; } h3:first-child { margin-top:0; }
+  .row { display:flex; align-items:center; gap:6px; margin:5px 0; flex-wrap:wrap; }
+  .row label { display:flex; gap:4px; align-items:center; }
+  .hint { color:var(--dim); font-size:11.5px; line-height:1.45; margin:3px 0; }
+  input[type=range] { flex:1; } input[type=number] { width:64px; background:#111; color:var(--text); border:1px solid var(--line); border-radius:4px; padding:2px 4px; }
+  textarea { width:100%; height:54px; background:#111; color:var(--text); border:1px solid var(--line); border-radius:4px; font:11px monospace; }
+  #testimg { max-width:220px; max-height:220px; image-rendering:pixelated; border:1px solid var(--line); display:none; }
+  kbd { background:#333; border-radius:3px; padding:0 4px; font:11px monospace; }
+  .hk { width:58px; text-align:center; text-transform:uppercase; }
+  #tip { position:absolute; z-index:8; background:#000d; padding:3px 7px; border-radius:4px; pointer-events:none; display:none; white-space:nowrap; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <span id="dot"></span>
+  <span id="status">준비 중</span>
+  <span id="count">0/0</span>
+  <button id="runBtn" title="자동 감지 (F10)">▶ 감지</button>
+  <button id="followBtn" title="내 위치 따라가기">◎</button>
+  <button id="setBtn" title="설정">⚙</button>
+</div>
+<div id="map"><div id="world"><div id="me"></div></div><div id="cross"></div></div>
+<div id="tip"></div>
+<div id="toasts"></div>
+
+<div id="panel">
+  <h3>1. 미니맵 (내 위치 찾기)</h3>
+  <div class="row"><button id="pickMm">미니맵 영역 지정 <kbd>F6</kbd></button><button id="testMm">인식 테스트</button></div>
+  <div class="row"><label><input type="checkbox" id="round"> 원형 미니맵</label></div>
+  <div class="row"><button id="calBtn">위치 보정</button><button id="calReset">보정 초기화</button><span id="calV" class="hint"></span></div>
+  <p class="hint">파란 점이 실제 위치와 조금 다르면: 감지를 켠 채 "위치 보정"을 누르고, 지도에서 <b>진짜 내 위치</b>를 한 번 클릭하세요.</p>
+  <div class="row"><img id="testimg"><span id="testres" class="hint"></span></div>
+  <div id="testinfo" class="hint"></div>
+  <p class="hint">게임 화면에서 미니맵을 딱 맞게 감싸 주세요. 게임은 <b>창 모드나 전체 창 모드</b>여야 인식돼요.</p>
+
+  <h3>2. 미니맵 상자 아이콘 (이미 먹은 상자 찾기)</h3>
+  <p class="hint">게임 원본 상자 아이콘(일반·정교한·진귀한·축제)이 <b>기본으로 들어 있어서 따로 캡처할 필요 없어요.</b><br>
+  감지를 켜고 돌아다니면, 상자가 있어야 할 자리에 아이콘이 <b>계속 안 보이면</b> 먹은 걸로 체크해요. "인식 테스트"로 초록(보임)/빨강(안 보임) 표시를 확인할 수 있어요.</p>
+  <div class="row"><button id="pickIcon">아이콘 추가 캡처 <kbd>F11</kbd></button><button id="clrIcon">추가한 것 지우기</button><span id="iconN" class="hint"></span></div>
+  <p class="hint">추가 캡처는 기본 아이콘으로 안 잡히는 경우에만 쓰세요.</p>
+  <div class="row"><label><input type="checkbox" id="iconScan"> 아이콘 없는 상자 자동 체크</label></div>
+  <div class="row">아이콘 민감도 <input type="range" id="iThr" min="0.4" max="0.95" step="0.01"><span id="iThrV"></span></div>
+  <div class="row">연속 <input type="number" id="iMiss"> 번 안 보이면 체크</div>
+
+  <h3>3. 획득 알림 (자동 체크 신호)</h3>
+  <div class="row"><button id="pickTpl">알림 캡처 <kbd>F7</kbd></button><button id="clrTpl">모두 지우기</button><span id="tplN" class="hint"></span></div>
+  <p class="hint">상자를 열어 획득 알림이 떠 있을 때 <kbd>F7</kbd>을 누르고, 알림에서 <b>매번 똑같이 보이는 부분</b>(아이콘·"획득" 글자)만 드래그하세요. 상자 종류마다 따로 등록해도 돼요.</p>
+  <div class="row">민감도 <input type="range" id="thr" min="0.5" max="0.95" step="0.01"><span id="thrV"></span></div>
+  <div class="row hint">지금 일치도: <b id="scoreV">-</b> (민감도보다 높으면 감지)</div>
+  <div class="row">자동 체크 거리 <input type="number" id="aRad"> 수동 체크 거리 <input type="number" id="mRad"></div>
+  <div class="row"><label><input type="checkbox" id="prox"> 알림 없이 가까이 가면 체크</label> <input type="number" id="pRad"></div>
+
+  <h3>체크할 종류</h3>
+  <div class="row" id="autoKinds"></div>
+  <h3>지도에 표시</h3>
+  <div class="row" id="showKinds"></div>
+  <div class="row"><label><input type="checkbox" id="hideFound"> 체크한 곳 숨기기</label></div>
+
+  <h3>창</h3>
+  <div class="row">투명도 <input type="range" id="opa" min="20" max="100"><span id="opaV"></span></div>
+
+  <h3>단축키 (게임 중에도 동작)</h3>
+  <div class="row"><input class="hk" data-k="check"> 가까운 상자 체크</div>
+  <div class="row"><input class="hk" data-k="undo"> 마지막 체크 취소</div>
+  <div class="row"><input class="hk" data-k="toggle"> 자동 감지 켜기/끄기</div>
+  <div class="row"><input class="hk" data-k="minimap"> 미니맵 영역 지정</div>
+  <div class="row"><input class="hk" data-k="template"> 획득 알림 캡처</div>
+  <div class="row"><input class="hk" data-k="icon"> 미니맵 상자 아이콘 캡처</div>
+  <p class="hint">지도 마커를 클릭해도 체크/해제돼요. 위치를 못 찾을 땐 단축키가 <b>지도 가운데(+)</b> 기준으로 체크해요.</p>
+
+  <h3>loreden 사이트와 맞추기</h3>
+  <div class="row"><button id="expBtn">사이트로 보내기 코드 복사</button></div>
+  <p class="hint">loreden 지도 페이지에서 F12 → Console 에 붙여넣고 Enter.</p>
+  <p class="hint">사이트 → 여기: 사이트 콘솔에서 <code>copy(JSON.parse(localStorage['lv.sp-map.v1']).found)</code> 실행 후 아래에 붙여넣기.</p>
+  <textarea id="impTxt" placeholder="[101310, 100004, ...]"></textarea>
+  <div class="row"><button id="impBtn">가져오기</button><button id="resetBtn">체크 전체 초기화</button><button id="refBtn">지도 데이터 새로 받기</button></div>
+</div>
+
+<script>
+const KINDS = { chest:"보물상자", "lost-package":"분실 소포", collectible:"수집품", document:"문서", crate:"나무상자", teleporter:"텔레포터" };
+const $ = id => document.getElementById(id);
+const S = { markers:[], found:new Set(), settings:{}, els:new Map(), z:0.15, tx:0, ty:0, follow:false, me:null };
+const map = $("map"), world = $("world");
+let api;
+
+for (let y=0;y<8;y++) for (let x=0;x<12;x++) {
+  const i = new Image(); i.className="t"; i.src=`cache/tiles/${x}_${y}.webp`; i.style.left=x*512+"px"; i.style.top=y*512+"px";
+  i.onerror = () => setTimeout(()=>{ i.src = i.src.split("?")[0]+"?r="+Date.now(); }, 3000);
+  world.appendChild(i);
+}
+
+function apply() {
+  world.style.transform = `translate(${S.tx}px,${S.ty}px) scale(${S.z})`;
+  // 마커는 확대와 상관없이 화면에서 비슷한 크기로 (멀리서는 조금 작게)
+  world.style.setProperty("--s", Math.max(0.6, Math.min(1.2, 0.55 + S.z)) / S.z);
+  clearTimeout(apply.t); apply.t = setTimeout(() => {
+    const r = map.getBoundingClientRect();
+    api && api.view_center((r.width/2 - S.tx)/S.z, (r.height/2 - S.ty)/S.z);
+  }, 200);
+}
+function centerOn(x, y, z) {
+  if (z) S.z = z;
+  const r = map.getBoundingClientRect();
+  S.tx = r.width/2 - x*S.z; S.ty = r.height/2 - y*S.z; apply();
+}
+function fit() { const r = map.getBoundingClientRect(); S.z = Math.min(r.width/4500, r.height/3400); centerOn(3660, 1950); }
+
+// 지도 끌기 / 휠 확대
+let drag = null;
+map.addEventListener("pointerdown", e => { drag = { x:e.clientX, y:e.clientY, tx:S.tx, ty:S.ty, moved:false }; map.setPointerCapture(e.pointerId); });
+map.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const dx = e.clientX-drag.x, dy = e.clientY-drag.y;
+  if (Math.abs(dx)+Math.abs(dy) > 4) { drag.moved = true; map.classList.add("drag"); if (S.follow) setFollow(false); }
+  S.tx = drag.tx+dx; S.ty = drag.ty+dy; apply();
+});
+map.addEventListener("pointerup", e => {
+  map.classList.remove("drag");
+  const d = drag; drag = null;
+  if (d && !d.moved && S.calib) {
+    S.calib = false; map.style.cursor = ""; $("calBtn").classList.remove("on");
+    const r = map.getBoundingClientRect();
+    const x = (e.clientX - r.left - S.tx) / S.z, y = (e.clientY - r.top - S.ty) / S.z;
+    api.calibrate(x, y).then(err => { toast(err || "보정했어요. 이제 파란 점이 맞는지 확인해 보세요"); refreshCal(); });
+    return;
+  }
+  if (d && !d.moved) {
+    const el = document.elementsFromPoint(e.clientX, e.clientY).find(n => n.classList && n.classList.contains("mk"));
+    if (el && el.dataset.id && S.markers.length) toggle(+el.dataset.id);
+  }
+});
+map.addEventListener("wheel", e => {
+  e.preventDefault();
+  const r = map.getBoundingClientRect(), mx = e.clientX-r.left, my = e.clientY-r.top;
+  const nz = Math.min(3, Math.max(0.06, S.z * (e.deltaY < 0 ? 1.2 : 1/1.2)));
+  S.tx = mx - (mx-S.tx)*nz/S.z; S.ty = my - (my-S.ty)*nz/S.z; S.z = nz; apply();
+}, { passive:false });
+window.addEventListener("resize", apply);
+
+// 마커 이름 툴팁
+const tip = $("tip");
+map.addEventListener("mousemove", e => {
+  const el = e.target.classList && e.target.classList.contains("mk") ? e.target : null;
+  if (!el) { tip.style.display="none"; return; }
+  const m = S.byId.get(+el.dataset.id);
+  tip.textContent = (m.nm || (m.s === "safe" ? "도전자의 금고 (F8로 체크)" : KINDS[m.k]) || m.k) + (m.k !== "teleporter" ? (S.found.has(m.id) ? " · 찾음 (클릭하면 취소)" : " · 클릭하면 체크") : "");
+  tip.style.display="block"; tip.style.left = Math.min(e.clientX+12, innerWidth-tip.offsetWidth-4)+"px"; tip.style.top = (e.clientY+14)+"px";
+});
+
+function drawMarkers() {
+  S.els.forEach(el => el.remove()); S.els.clear();
+  S.byId = new Map(S.markers.map(m => [m.id, m]));
+  const show = new Set(S.settings.show_kinds || []);
+  const frag = document.createDocumentFragment();
+  for (const m of S.markers) {
+    if (!show.has(m.k)) continue;
+    const el = document.createElement("div");
+    el.className = "mk " + m.k + (m.s === "safe" ? " safe" : "") + (S.found.has(m.id) ? " found" : "");
+    el.style.left = m.x+"px"; el.style.top = m.y+"px"; el.dataset.id = m.id;
+    S.els.set(m.id, el); frag.appendChild(el);
+  }
+  world.appendChild(frag); world.appendChild($("me")); updCount();
+}
+function updCount() {
+  const kinds = new Set(S.settings.auto_kinds || ["chest"]);
+  const all = S.markers.filter(m => kinds.has(m.k));
+  $("count").textContent = `${all.filter(m => S.found.has(m.id)).length}/${all.length}`;
+}
+async function toggle(id) {
+  const m = S.byId.get(id); if (!m || m.k === "teleporter") return;
+  await api.toggle(id);
+}
+function setFound(id, on, how) {
+  on ? S.found.add(id) : S.found.delete(id);
+  const el = S.els.get(id);
+  if (el) { el.classList.toggle("found", on); if (on && how !== "click") { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1300); } }
+  updCount();
+  const m = S.byId && S.byId.get(id);
+  const name = m ? (m.nm || KINDS[m.k]) : "";
+  if (how === "auto") toast(`✓ 자동 체크: ${name}`);
+  else if (how === "manual") toast(`✓ 체크: ${name}`);
+  else if (how === "minimap") toast(`✓ 미니맵에 없어서 체크: ${name}`);
+  if (on && how !== "click" && m && !S.follow) centerOn(m.x, m.y);
+}
+function toast(t) { const d = document.createElement("div"); d.className="toast"; d.textContent=t; $("toasts").appendChild(d); setTimeout(()=>d.remove(), 3600); }
+function setStatus(t, cls) { $("status").textContent = t; $("dot").className = cls || ""; }
+function setFollow(on) { S.follow = on; $("followBtn").classList.toggle("on", on); $("cross").style.display = on ? "none" : (S.me ? "none" : "block"); if (on && S.me) centerOn(S.me.x, S.me.y); }
+
+window.onPush = msg => {
+  switch (msg.type) {
+    case "status": setStatus(msg.text); break;
+    case "toast": toast(msg.text); break;
+    case "markers": S.markers = msg.markers; drawMarkers(); break;
+    case "found": setFound(msg.id, msg.on, msg.how); break;
+    case "settings": S.settings = msg.settings; fillSettings(); break;
+    case "pos": {
+      S.me = msg; const me = $("me"); me.style.display="block"; me.classList.remove("stale");
+      me.style.left = msg.x+"px"; me.style.top = msg.y+"px";
+      setStatus(`위치 인식 중 (신뢰도 ${msg.q})`, "ok");
+      if (S.follow) centerOn(msg.x, msg.y);
+      break; }
+    case "pos_lost": $("me").classList.add("stale"); setStatus("위치를 못 찾는 중 · 미니맵이 가려졌나요?", "bad"); break;
+    case "center": centerOn(msg.x, msg.y, Math.max(S.z, 0.6)); break;
+    case "test":
+      $("testimg").style.display = msg.img ? "block" : "none"; if (msg.img) $("testimg").src = msg.img;
+      $("testinfo").textContent = msg.info || "";
+      $("testres").innerHTML = msg.ok ? `<b style="color:var(--ok)">찾았어요</b> (신뢰도 ${msg.q}) — 지도에 파란 점 확인` : `<b style="color:var(--bad)">못 찾았어요</b> — 영역이 미니맵에 딱 맞는지, 원형 체크가 맞는지 확인`;
+      break;
+  }
+};
+
+function kindBoxes(box, key) {
+  box.innerHTML = "";
+  for (const [k, name] of Object.entries(KINDS)) {
+    if (key === "auto_kinds" && k === "teleporter") continue;
+    const l = document.createElement("label"), c = document.createElement("input");
+    c.type = "checkbox"; c.checked = (S.settings[key]||[]).includes(k);
+    c.onchange = () => {
+      const s = new Set(S.settings[key]); c.checked ? s.add(k) : s.delete(k);
+      S.settings[key] = [...s]; api.set_setting(key, S.settings[key]);
+      key === "show_kinds" ? drawMarkers() : updCount();
+    };
+    l.append(c, name); box.appendChild(l);
+  }
+}
+async function refreshCal() { const d = await api.init(); S.settings = d.settings; const o = S.settings.center_offset || [0,0];
+  $("calV").textContent = (o[0] || o[1]) ? `보정 중 (${o[0].toFixed(1)}, ${o[1].toFixed(1)})` : ""; }
+function fillSettings() {
+  const s = S.settings;
+  $("runBtn").classList.toggle("on", !!s.running); $("runBtn").textContent = s.running ? "■ 감지 중" : "▶ 감지";
+  $("round").checked = s.round_minimap;
+  $("hideFound").checked = s.hide_found; document.body.classList.toggle("hidefound", !!s.hide_found);
+  $("thr").value = s.threshold; $("thrV").textContent = s.threshold;
+  $("aRad").value = s.auto_radius; $("mRad").value = s.manual_radius; $("pRad").value = s.prox_radius; $("prox").checked = s.proximity;
+  $("opa").value = s.opacity; $("opaV").textContent = s.opacity + "%";
+  { const o = s.center_offset || [0,0]; $("calV").textContent = (o[0] || o[1]) ? `보정 중 (${o[0].toFixed(1)}, ${o[1].toFixed(1)})` : ""; }
+  $("tplN").textContent = `등록 ${s.templates.length}개`;
+  $("iconN").textContent = s.icon_files.length ? `추가 ${s.icon_files.length}개` : "";
+  $("iconScan").checked = s.icon_scan; $("iThr").value = s.icon_threshold; $("iThrV").textContent = s.icon_threshold; $("iMiss").value = s.icon_misses;
+  document.querySelectorAll(".hk").forEach(i => i.value = s.hotkeys[i.dataset.k]);
+  kindBoxes($("autoKinds"), "auto_kinds"); kindBoxes($("showKinds"), "show_kinds"); updCount();
+}
+function bindSettings() {
+  const set = (k, v) => { S.settings[k] = v; api.set_setting(k, v); };
+  $("runBtn").onclick = () => set("running", !S.settings.running);
+  $("followBtn").onclick = () => setFollow(!S.follow);
+  $("setBtn").onclick = () => $("panel").classList.toggle("open");
+  $("pickMm").onclick = () => api.pick_minimap();
+  $("testMm").onclick = () => api.test_locate();
+  $("pickTpl").onclick = () => api.pick_template();
+  $("clrTpl").onclick = async () => { S.settings = await api.clear_templates(); fillSettings(); };
+  $("calBtn").onclick = () => { S.calib = !S.calib; $("calBtn").classList.toggle("on", S.calib); map.style.cursor = S.calib ? "crosshair" : "";
+    if (S.calib) { $("panel").classList.remove("open"); toast("지도에서 진짜 내 위치를 클릭하세요"); } };
+  $("calReset").onclick = async () => { await api.reset_calibration(); S.settings.center_offset = [0, 0]; refreshCal(); toast("보정을 지웠어요"); };
+  $("pickIcon").onclick = () => api.pick_icon();
+  $("clrIcon").onclick = async () => { S.settings = await api.clear_icons(); fillSettings(); };
+  $("iconScan").onchange = e => set("icon_scan", e.target.checked);
+  $("iThr").oninput = e => { $("iThrV").textContent = e.target.value; set("icon_threshold", +e.target.value); };
+  $("iMiss").onchange = e => set("icon_misses", Math.max(1, +e.target.value || 4));
+  $("hideFound").onchange = e => { set("hide_found", e.target.checked); document.body.classList.toggle("hidefound", e.target.checked); };
+  $("round").onchange = e => set("round_minimap", e.target.checked);
+  $("prox").onchange = e => set("proximity", e.target.checked);
+  $("thr").oninput = e => { $("thrV").textContent = e.target.value; set("threshold", +e.target.value); };
+  $("opa").oninput = e => { $("opaV").textContent = e.target.value + "%"; set("opacity", +e.target.value); };
+  for (const [id, k] of [["aRad","auto_radius"],["mRad","manual_radius"],["pRad","prox_radius"]]) $(id).onchange = e => set(k, +e.target.value || 1);
+  document.querySelectorAll(".hk").forEach(i => i.onchange = async () => {
+    const err = await api.set_hotkey(i.dataset.k, i.value.trim().toLowerCase());
+    if (err) { toast(err); i.value = S.settings.hotkeys[i.dataset.k]; }
+  });
+  $("expBtn").onclick = async () => {
+    const code = await api.export_snippet();
+    try { await navigator.clipboard.writeText(code); toast("복사했어요. 사이트 콘솔에 붙여넣으세요"); }
+    catch { $("impTxt").value = code; toast("자동 복사가 안 돼서 아래 칸에 넣었어요. 직접 복사하세요"); }
+  };
+  $("impBtn").onclick = async () => {
+    const n = await api.import_ids($("impTxt").value);
+    if (n < 0) return toast("형식이 맞지 않아요. [1, 2, 3] 모양이어야 해요");
+    const d = await api.init(); S.found = new Set(d.found); drawMarkers(); toast(`${n}개 가져왔어요`);
+  };
+  $("resetBtn").onclick = async () => { if (!confirm("체크한 것을 모두 지울까요?")) return; await api.reset_found(); S.found.clear(); drawMarkers(); };
+  $("refBtn").onclick = () => api.refresh_data();
+  setInterval(async () => { if ($("panel").classList.contains("open") && S.settings.running) $("scoreV").textContent = await api.score(); }, 300);
+}
+
+window.addEventListener("pywebviewready", async () => {
+  api = window.pywebview.api;
+  const d = await api.init();
+  S.markers = d.markers; S.found = new Set(d.found); S.settings = d.settings;
+  fit(); setStatus(d.status); fillSettings(); bindSettings(); drawMarkers();
+  $("cross").style.display = "block";
+});
+</script>
+</body>
+</html>

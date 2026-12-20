@@ -1,0 +1,8 @@
+# 실행 중 생기는 개인 데이터 (체크 기록, 화면 캡처, 특징점 캐시)
+data/
+
+# 처음 실행할 때 loreden / Raider King 에서 받는 지도·아이콘
+web/cache/
+
+__pycache__/
+*.pyc

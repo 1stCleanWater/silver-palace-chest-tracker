@@ -1,0 +1,601 @@
+"""실버 팰리스 상자 트래커 — 플로팅 지도 + 자동 체크."""
+import base64
+import ctypes
+import json
+import math
+import queue
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+except Exception:
+    pass
+
+import cv2
+import keyboard
+import mss
+import numpy as np
+
+MSS = getattr(mss, "MSS", None) or mss.mss
+import webview
+
+from vision import MinimapIcons, PickupDetector, WorldMap, find_arrow
+
+TITLE = "실버팰리스 상자 트래커"
+ROOT = Path(__file__).resolve().parent
+WEB = ROOT / "web"
+CACHE = WEB / "cache"          # 웹 창이 읽는 지도 타일/마커
+DATA = ROOT / "data"           # 내 체크 기록, 설정, 알림 템플릿
+SITE = "https://loreden.org"
+COLS, ROWS, TILE = 12, 8, 512  # 줌 4 = 6144 x 4096
+
+DEFAULTS = {
+    "auto_kinds": ["chest"],
+    "show_kinds": ["chest", "lost-package", "collectible", "document", "teleporter"],
+    "round_minimap": True,
+    "minimap": None,            # {"left","top","width","height"}
+    "templates": [],            # [{"file","search"}]
+    "threshold": 0.78,
+    "auto_radius": 70,          # 알림 떴을 때 이 거리 안의 가장 가까운 것 체크 (지도 픽셀)
+    "manual_radius": 250,       # 단축키 체크 범위
+    "proximity": False,         # 알림 없이 가까이 가면 체크
+    "prox_radius": 18,
+    "loc_interval": 0.5,
+    "opacity": 100,
+    "running": False,
+    "center_offset": [0.0, 0.0],  # 미니맵 영역 가운데와 실제 캐릭터 위치의 차이 (미니맵 픽셀)
+    "icon_scan": True,
+    "icons_verified": False,    # 미니맵에서 상자 아이콘을 한 번이라도 찾았는지 (다음 실행에도 기억)
+    "hide_found": True,         # 지도에서 체크한 곳 숨기기          # 미니맵에 아이콘이 없는 상자 = 이미 먹은 상자로 체크
+    "icon_files": [],           # 미니맵 상자 아이콘 캡처 파일들
+    "icon_threshold": 0.72,
+    "icon_misses": 4,           # 연속 몇 번 안 보여야 체크할지
+    "icon_zone": 0.8,           # 미니맵 반지름의 몇 % 안쪽만 볼지 (가장자리는 잘려서 제외)
+    "hotkeys": {"minimap": "f6", "template": "f7", "check": "f8", "undo": "f9", "toggle": "f10", "icon": "f11"},
+}
+
+
+def fetch(path):
+    req = urllib.request.Request(SITE + path, headers={"User-Agent": "Mozilla/5.0 silver-tracker"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read()
+
+
+class Tracker:
+    def __init__(self):
+        DATA.mkdir(exist_ok=True)
+        (CACHE / "tiles").mkdir(parents=True, exist_ok=True)
+        self.state_file = DATA / "state.json"
+        st = json.loads(self.state_file.read_text("utf-8")) if self.state_file.exists() else {}
+        self.settings = {**json.loads(json.dumps(DEFAULTS)), **st.get("settings", {})}
+        self.settings["hotkeys"] = {**DEFAULTS["hotkeys"], **self.settings.get("hotkeys", {})}
+        self.found = set(st.get("found", []))
+        self.undo = []
+        self.markers = []
+        self.window = None
+        self.world = None
+        self.detector = PickupDetector()
+        self.detector.load(self.settings["templates"], DATA)
+        self.icons = MinimapIcons()
+        self.icons.load(self.settings["icon_files"], DATA)
+        self.miss = {}            # 상자 id → 연속으로 아이콘이 안 보인 횟수
+        self.icon_ok = False      # 이번 실행에서 아이콘을 한 번이라도 찾았는지 (못 찾으면 체크 안 함)
+        self.jobs = queue.Queue()
+        self.pos = None          # dict(x, y, t, inliers)
+        self.view_center = None
+        self.status = "준비 중"
+        self.lock = threading.RLock()
+        self.last_score = 0.0
+
+    # ---------- 저장 / 웹으로 보내기 ----------
+    def save(self):
+        with self.lock:
+            data = {"found": sorted(self.found), "settings": self.settings}
+        tmp = self.state_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
+        tmp.replace(self.state_file)
+
+    def push(self, **msg):
+        if self.window:
+            try:
+                self.window.evaluate_js(f"window.onPush && onPush({json.dumps(msg, ensure_ascii=False)})")
+            except Exception:
+                pass
+
+    def toast(self, text):
+        self.push(type="toast", text=text)
+
+    def set_status(self, text):
+        self.status = text
+        self.push(type="status", text=text)
+
+    # ---------- 데이터 받기 ----------
+    def ensure_data(self, force=False):
+        need = [(f"/sp-map/tiles/silvernia/4/{x}_{y}.webp", CACHE / "tiles" / f"{x}_{y}.webp")
+                for y in range(ROWS) for x in range(COLS)]
+        need += [(f"/sp-map/silvernia.{n}.json", CACHE / f"{n}.json") for n in ("loot", "move")]
+        todo = [(u, p) for u, p in need if force or not p.exists()]
+        for i, (u, p) in enumerate(todo):
+            self.set_status(f"지도 받는 중 {i + 1}/{len(todo)}")
+            p.write_bytes(fetch(u))
+        mp = CACHE / "map.png"
+        if todo or not mp.exists():
+            self.set_status("지도 합치는 중")
+            big = np.zeros((ROWS * TILE, COLS * TILE, 3), np.uint8)
+            for y in range(ROWS):
+                for x in range(COLS):
+                    t = cv2.imread(str(CACHE / "tiles" / f"{x}_{y}.webp"))
+                    if t is not None:
+                        big[y * TILE:y * TILE + t.shape[0], x * TILE:x * TILE + t.shape[1]] = t[:TILE, :TILE]
+            cv2.imwrite(str(mp), big)
+        loot = json.loads((CACHE / "loot.json").read_text("utf-8"))
+        move = json.loads((CACHE / "move.json").read_text("utf-8"))
+        self.markers = loot + [m for m in move if m.get("k") == "teleporter"]
+        self.by_id = {m["id"]: m for m in self.markers}
+        self.push(type="markers", markers=self.markers)
+        # 미니맵 상자 아이콘: 게임 원본 지도 아이콘 (Raider King 지도에서 받음)
+        (CACHE / "icons").mkdir(exist_ok=True)
+        rk = "https://raiderking.com/wp-content/uploads/2026/12/silver-palace-map-icons/pin-{}.png"
+        names = ["chest_basic", "chest_fine", "chest_luxury", "chest_festive"]
+        for n in names:
+            f = CACHE / "icons" / f"{n}.png"
+            if force or not f.exists():
+                try:
+                    req = urllib.request.Request(rk.format(n), headers={"User-Agent": "Mozilla/5.0 silver-tracker"})
+                    with urllib.request.urlopen(req, timeout=30) as r:
+                        f.write_bytes(r.read())
+                except Exception:
+                    pass
+        self.icons.load_builtin({"chest": [f"{n}.png" for n in names]}, CACHE / "icons")
+        self.set_status("위치 인식 준비 중 (처음 한 번은 1~2분 걸려요)")
+        self.world = WorldMap(mp, DATA / "features.npz")
+        self.set_status("준비 완료")
+
+    # ---------- 체크 ----------
+    def mark(self, mid, on=True, how=""):
+        with self.lock:
+            if on and mid not in self.found:
+                self.found.add(mid)
+                self.undo.append(mid)
+            elif not on and mid in self.found:
+                self.found.discard(mid)
+            else:
+                return
+        self.save()
+        self.push(type="found", id=mid, on=on, how=how)
+
+    def nearest(self, x, y, radius, kinds):
+        best, bd = None, radius
+        for m in self.markers:
+            if m["k"] in kinds and m["id"] not in self.found:
+                d = math.hypot(m["x"] - x, m["y"] - y)
+                if d <= bd:
+                    best, bd = m, d
+        return best, bd
+
+    # ---------- 화면 ----------
+    def grab(self, sct, r):
+        try:
+            img = np.asarray(sct.grab({k: int(r[k]) for k in ("left", "top", "width", "height")}))
+            return img[:, :, :3]
+        except Exception:
+            return None
+
+    def locate(self, sct, fresh_ok=True):
+        mm = self.settings["minimap"]
+        if not mm or not self.world:
+            return None
+        near = None
+        if self.pos and time.time() - self.pos["t"] < 10:
+            near = (self.pos["x"], self.pos["y"])
+        img = self.grab(sct, mm)
+        r = self.world.locate(img, self.settings["round_minimap"], near=near)
+        if r:
+            r["img"] = img
+            # 미니맵 속 내 캐릭터 위치 = 금색 화살표 중심 (못 찾으면 영역 가운데) + 보정값
+            h, w = img.shape[:2]
+            a = find_arrow(img)
+            r["bu"], r["bv"] = a if a else (w / 2, h / 2)
+            dx, dy = self.settings["center_offset"]
+            r["cu"], r["cv"] = r["bu"] + dx, r["bv"] + dy
+            r["x"], r["y"] = (float(c) for c in r["M"] @ np.array([r["cu"], r["cv"], 1.0]))
+            if near and math.hypot(r["x"] - near[0], r["y"] - near[1]) > 500 and r["inliers"] < 25:
+                return None  # 순간이동처럼 튀면 확실할 때만 믿는다
+            r["t"] = time.time()
+            self.pos = r
+            self.push(type="pos", x=r["x"], y=r["y"], q=r["inliers"])
+        return r
+
+    def current_pos(self, sct):
+        r = self.locate(sct)
+        if r:
+            return r
+        if self.pos and time.time() - self.pos["t"] < 3:
+            return self.pos
+        return None
+
+    def worker(self):
+        last_loc, was_hit, last_fire = 0.0, False, 0.0
+        with MSS() as sct:
+            while True:
+                try:
+                    job = self.jobs.get(timeout=0.08)
+                except queue.Empty:
+                    job = None
+                try:
+                    if job:
+                        job(sct)
+                    s = self.settings
+                    if not s["running"] or not self.world:
+                        continue
+                    now = time.time()
+                    if s["minimap"] and now - last_loc >= s["loc_interval"]:
+                        last_loc = now
+                        r = self.locate(sct)
+                        if r:
+                            self.scan_icons(r)
+                        elif not self.pos or now - self.pos["t"] > 3:
+                            self.push(type="pos_lost")
+                    if self.detector.items:
+                        sc = self.detector.score(lambda r: self.grab(sct, r))
+                        self.last_score = sc
+                        hit = sc >= s["threshold"]
+                        if hit and not was_hit and now - last_fire > 1.2:
+                            last_fire = now
+                            self.on_pickup(sct)
+                        was_hit = hit
+                    if s["proximity"] and self.pos and now - self.pos["t"] < 1.5:
+                        m, _ = self.nearest(self.pos["x"], self.pos["y"], s["prox_radius"], s["auto_kinds"])
+                        if m:
+                            self.mark(m["id"], True, "auto")
+                except Exception as e:  # 한 번 실패해도 계속 돈다
+                    self.toast(f"오류: {e}")
+                    time.sleep(0.5)
+
+    # ---------- 미니맵 아이콘으로 먹은 상자 찾기 ----------
+    def icon_view(self, r):
+        """현재 미니맵에 보여야 할 미체크 상자들과 아이콘 일치도. [(marker, u, v, score)]"""
+        s = self.settings
+        img = r["img"]
+        h, w = img.shape[:2]
+        cx, cy = r["cu"], r["cv"]
+        R = min(w, h) / 2 * s["icon_zone"]
+        inner = min(w, h) * 0.13                  # 가운데 내 캐릭터 화살표에 가려지는 곳
+        world_R = R * r["scale"]
+        slack = int(min(15, 4 + 8 / max(r["scale"], 0.05)))
+        out = []
+        for m in self.markers:
+            if m["k"] not in s["auto_kinds"] or m["id"] in self.found:
+                continue
+            if m.get("s") == "safe":  # 도전자의 금고는 미니맵 아이콘이 달라서 이 방식으로 판단 안 함
+                continue
+            if abs(m["x"] - r["x"]) > world_R or abs(m["y"] - r["y"]) > world_R:
+                continue
+            u, v = r["Minv"] @ np.array([m["x"], m["y"], 1.0])
+            d = math.hypot(u - cx, v - cy)
+            if d < inner or d > R:
+                continue
+            sc = self.icons.present(img, u, v, slack, m["k"])
+            if sc is not None:  # 아이콘 모양을 모르는 종류는 건너뜀
+                out.append((m, u, v, sc))
+        return out
+
+    def scan_icons(self, r):
+        s = self.settings
+        if not s["icon_scan"] or not self.icons.tpls or r["inliers"] < 15:
+            return
+        view = self.icon_view(r)
+        if any(sc >= s["icon_threshold"] for *_, sc in view):
+            self.icon_ok = True
+            if not s["icons_verified"]:
+                s["icons_verified"] = True
+                self.save()
+        if not (self.icon_ok or s["icons_verified"]):
+            return  # 아이콘을 한 번도 못 찾았으면 캡처가 잘못됐을 수 있으니 아무것도 체크 안 함
+        for m, u, v, sc in view:
+            if sc >= s["icon_threshold"]:
+                self.miss[m["id"]] = 0
+            else:
+                self.miss[m["id"]] = self.miss.get(m["id"], 0) + 1
+                if self.miss[m["id"]] >= s["icon_misses"]:
+                    self.mark(m["id"], True, "minimap")
+
+    def on_pickup(self, sct):
+        p = self.current_pos(sct)
+        if not p:
+            self.toast("획득 감지! 그런데 위치를 못 찾았어요 → F8로 직접 체크")
+            return
+        m, d = self.nearest(p["x"], p["y"], self.settings["auto_radius"], self.settings["auto_kinds"])
+        if m:
+            self.mark(m["id"], True, "auto")
+        else:
+            self.toast("획득 감지! 근처에 안 찍힌 상자가 없어요")
+
+    def manual_check(self, sct):
+        kinds = self.settings["auto_kinds"]
+        p = self.current_pos(sct)
+        src = "내 위치"
+        if not p:
+            p, src = self.view_center, "지도 가운데"
+        if not p:
+            self.toast("위치를 몰라요. 지도에서 직접 눌러 주세요")
+            return
+        m, d = self.nearest(p["x"], p["y"], self.settings["manual_radius"], kinds)
+        if m:
+            self.mark(m["id"], True, "manual")
+        else:
+            self.toast(f"{src} 근처에 안 찍힌 상자가 없어요")
+
+    def undo_last(self, sct=None):
+        while self.undo:
+            mid = self.undo.pop()
+            if mid in self.found:
+                self.mark(mid, False, "undo")
+                self.toast("마지막 체크를 취소했어요")
+                return
+        self.toast("되돌릴 체크가 없어요")
+
+    # ---------- 영역 고르기 ----------
+    def pick(self, hint, save=None):
+        # 단축키 누른 순간의 화면을 바로 찍어 둔다 (알림이 금방 사라지니까)
+        shot = DATA / "_screen.png"
+        with MSS() as sct:
+            g = sct.grab(sct.monitors[0])
+            cv2.imwrite(str(shot), np.asarray(g)[:, :, :3])
+        args = [sys.executable, str(ROOT / "regionpick.py"), hint, str(save or ""), str(shot)]
+        out = subprocess.run(args, capture_output=True, text=True,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
+        return json.loads(out) if out else None
+
+    def pick_minimap(self):
+        r = self.pick("미니맵을 드래그로 감싸 주세요 (원형이면 원에 딱 맞게)")
+        if r:
+            self.settings["minimap"] = r
+            self.settings["center_offset"] = [0.0, 0.0]  # 영역을 새로 잡았으니 보정도 새로
+            self.save()
+            self.push(type="settings", settings=self.settings)
+            self.toast("미니맵 영역을 저장했어요")
+            self.jobs.put(self.test_locate)
+
+    def pick_template(self):
+        n = len(self.settings["templates"])
+        fname = f"pickup_{int(time.time())}.png"
+        r = self.pick("획득 알림에서 '항상 똑같이 보이는 부분'만 드래그하세요", DATA / fname)
+        if not r:
+            return
+        m = 40
+        search = {"left": r["left"] - m, "top": r["top"] - m, "width": r["width"] + 2 * m, "height": r["height"] + 2 * m}
+        self.settings["templates"].append({"file": fname, "search": search})
+        self.detector.load(self.settings["templates"], DATA)
+        self.save()
+        self.push(type="settings", settings=self.settings)
+        self.toast(f"획득 알림 {n + 1}개째 등록했어요")
+
+    def pick_icon(self):
+        fname = f"icon_{int(time.time())}.png"
+        r = self.pick("미니맵에서 상자 아이콘 하나만 딱 맞게 드래그하세요 (작게!)", DATA / fname)
+        if not r:
+            return
+        self.settings["icon_files"].append(fname)
+        self.icons.load(self.settings["icon_files"], DATA)
+        self.icon_ok = False
+        self.save()
+        self.push(type="settings", settings=self.settings)
+        self.toast(f"미니맵 상자 아이콘 {len(self.settings['icon_files'])}개째 등록했어요")
+        self.jobs.put(self.test_locate)
+
+    def test_locate(self, sct):
+        mm = self.settings["minimap"]
+        if not mm:
+            return
+        r = self.locate(sct)
+        img = r["img"].copy() if r else self.grab(sct, mm)
+        info = ""
+        if r and self.icons.tpls:
+            view = self.icon_view(r)
+            have = sum(sc >= self.settings["icon_threshold"] for *_, sc in view)
+            for m, u, v, sc in view:
+                col = (90, 210, 90) if sc >= self.settings["icon_threshold"] else (60, 60, 230)
+                cv2.circle(img, (int(u), int(v)), 7, col, 2)
+            info = f"미체크 상자 {len(view)}개 중 아이콘 보임 {have}개 (초록=보임, 빨강=안 보임→먹은 걸로 처리)"
+            img = cv2.resize(img, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
+        ok, buf = cv2.imencode(".png", img) if img is not None else (False, None)
+        self.push(type="test", ok=bool(r), q=r["inliers"] if r else 0, info=info,
+                  img="data:image/png;base64," + base64.b64encode(buf).decode() if ok else None)
+        if r:
+            self.push(type="center", x=r["x"], y=r["y"])
+
+    # ---------- 단축키 ----------
+    def bind_hotkeys(self):
+        for h in getattr(self, "_hk", []):
+            try:
+                keyboard.remove_hotkey(h)
+            except Exception:
+                pass
+        hk = self.settings["hotkeys"]
+        spawn = lambda f: (lambda: threading.Thread(target=f, daemon=True).start())
+        self._hk = [
+            keyboard.add_hotkey(hk["minimap"], spawn(self.pick_minimap)),
+            keyboard.add_hotkey(hk["template"], spawn(self.pick_template)),
+            keyboard.add_hotkey(hk["icon"], spawn(self.pick_icon)),
+            keyboard.add_hotkey(hk["check"], lambda: self.jobs.put(self.manual_check)),
+            keyboard.add_hotkey(hk["undo"], lambda: self.jobs.put(self.undo_last)),
+            keyboard.add_hotkey(hk["toggle"], lambda: self.api_set_running(not self.settings["running"])),
+        ]
+
+    def api_set_running(self, on):
+        self.settings["running"] = bool(on)
+        self.save()
+        self.push(type="settings", settings=self.settings)
+        self.toast("자동 감지 켬" if on else "자동 감지 끔")
+
+    def set_opacity(self, pct):
+        hwnd = ctypes.windll.user32.FindWindowW(None, TITLE)
+        if not hwnd:
+            return
+        GWL_EXSTYLE, WS_EX_LAYERED, LWA_ALPHA = -20, 0x80000, 0x2
+        u = ctypes.windll.user32
+        u.SetWindowLongW(hwnd, GWL_EXSTYLE, u.GetWindowLongW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED)
+        u.SetLayeredWindowAttributes(hwnd, 0, int(255 * max(20, min(100, pct)) / 100), LWA_ALPHA)
+
+
+class Api:
+    """웹 창에서 부르는 함수들."""
+
+    def __init__(self, t: Tracker):
+        self._t = t
+
+    def init(self):
+        t = self._t
+        return {"markers": t.markers, "found": sorted(t.found), "settings": t.settings, "status": t.status}
+
+    def toggle(self, mid):
+        t = self._t
+        t.mark(mid, mid not in t.found, "click")
+        return mid in t.found
+
+    def set_setting(self, key, val):
+        t = self._t
+        if key not in DEFAULTS or key in ("minimap", "templates", "hotkeys", "icon_files"):
+            return
+        t.settings[key] = val
+        t.save()
+        if key == "opacity":
+            t.set_opacity(val)
+        if key == "running":
+            t.api_set_running(val)
+
+    def set_hotkey(self, name, combo):
+        t = self._t
+        old = dict(t.settings["hotkeys"])
+        t.settings["hotkeys"][name] = combo
+        try:
+            t.bind_hotkeys()
+        except Exception as e:
+            t.settings["hotkeys"] = old
+            t.bind_hotkeys()
+            return f"못 쓰는 키예요: {e}"
+        t.save()
+        return ""
+
+    def calibrate(self, x, y):
+        """지도에서 찍은 '진짜 내 위치'로 미니맵 중심 보정값을 계산한다."""
+        t = self._t
+        p = t.pos
+        if not p or time.time() - p["t"] > 5:
+            return "지금 위치를 인식하고 있을 때만 보정할 수 있어요 (감지 켜기)"
+        u, v = p["Minv"] @ np.array([x, y, 1.0])
+        h, w = p["img"].shape[:2]
+        dx, dy = u - p["bu"], v - p["bv"]
+        if math.hypot(dx, dy) > min(w, h) * 0.35:
+            return "너무 멀리 찍었어요. 파란 점 근처의 실제 위치를 찍어 주세요"
+        t.settings["center_offset"] = [float(dx), float(dy)]
+        t.save()
+        t.pos = None
+        return ""
+
+    def reset_calibration(self):
+        self._t.settings["center_offset"] = [0.0, 0.0]
+        self._t.save()
+
+    def view_center(self, x, y):
+        self._t.view_center = {"x": x, "y": y}
+
+    def pick_minimap(self):
+        threading.Thread(target=self._t.pick_minimap, daemon=True).start()
+
+    def pick_template(self):
+        threading.Thread(target=self._t.pick_template, daemon=True).start()
+
+    def pick_icon(self):
+        threading.Thread(target=self._t.pick_icon, daemon=True).start()
+
+    def clear_icons(self):
+        t = self._t
+        for f in t.settings["icon_files"]:
+            (DATA / f).unlink(missing_ok=True)
+        t.settings["icon_files"] = []
+        t.icons.load([], DATA)
+        t.icon_ok = False
+        t.save()
+        return t.settings
+
+    def clear_templates(self):
+        t = self._t
+        for e in t.settings["templates"]:
+            (DATA / e["file"]).unlink(missing_ok=True)
+        t.settings["templates"] = []
+        t.detector.load([], DATA)
+        t.save()
+        return t.settings
+
+    def test_locate(self):
+        self._t.jobs.put(self._t.test_locate)
+
+    def score(self):
+        return round(self._t.last_score, 3)
+
+    def check_nearest(self):
+        self._t.jobs.put(self._t.manual_check)
+
+    def undo(self):
+        self._t.jobs.put(self._t.undo_last)
+
+    def export_snippet(self):
+        ids = json.dumps(sorted(self._t.found))
+        return ("(()=>{const k='lv.sp-map.v1';const s=JSON.parse(localStorage.getItem(k)||'{\"v\":1}');"
+                f"s.found=[...new Set([...(s.found||[]),...{ids}])];localStorage.setItem(k,JSON.stringify(s));"
+                "location.reload();})()")
+
+    def import_ids(self, text):
+        t = self._t
+        try:
+            ids = [int(i) for i in json.loads(text)]
+        except Exception:
+            return -1
+        with t.lock:
+            n = len(set(ids) - t.found)
+            t.found |= set(ids)
+        t.save()
+        return n
+
+    def reset_found(self):
+        t = self._t
+        with t.lock:
+            t.found.clear()
+            t.undo.clear()
+        t.save()
+
+    def refresh_data(self):
+        threading.Thread(target=lambda: self._t.ensure_data(force=True), daemon=True).start()
+
+
+def main():
+    t = Tracker()
+    api = Api(t)
+    t.window = webview.create_window(TITLE, str(WEB / "index.html"), js_api=api, width=440, height=560,
+                                     on_top=True, min_size=(280, 240), background_color="#14161c")
+
+    def started():
+        try:
+            t.bind_hotkeys()
+        except Exception as e:
+            t.toast(f"단축키 등록 실패: {e}")
+        time.sleep(0.5)
+        t.set_opacity(t.settings["opacity"])
+        threading.Thread(target=t.worker, daemon=True).start()
+        try:
+            t.ensure_data()
+        except Exception as e:
+            t.set_status(f"지도 데이터를 못 받았어요: {e}")
+
+    webview.start(started)
+
+
+if __name__ == "__main__":
+    main()
