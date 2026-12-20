@@ -58,18 +58,22 @@ object Updater {
                 val c = get("https://api.github.com/repos/$REPO/releases?per_page=10")
                 val text = try { c.inputStream.use { it.readBytes().decodeToString() } } finally { c.disconnect() }
                 val list = GameData.json.parseToJsonElement(text) as JsonArray
+                // 목록 순서는 믿지 않고, 버전 번호가 가장 높은 앱 릴리스를 고름
+                var best: Pair<String, String?>? = null
                 for (r in list) {
                     val o = r.jsonObject
                     val tag = o["tag_name"]?.jsonPrimitive?.content ?: continue
                     if (!tag.startsWith("apk-")) continue
                     val ver = tag.removePrefix("apk-")
-                    if (!newer(ver, cur)) return@runCatching   // 가장 최근 앱 릴리스가 지금 것보다 새롭지 않음
+                    if (best != null && !newer(ver, best.first)) continue
                     val apk = o["assets"]?.jsonArray?.map { it.jsonObject }
                         ?.firstOrNull { it["name"]?.jsonPrimitive?.content?.endsWith(".apk") == true }
                         ?.get("browser_download_url")?.jsonPrimitive?.content
-                    state.value = Update(ver, "지금 버전은 $cur 이에요. 업데이트를 누르면 받아서 설치 화면을 열어요. 체크 기록은 그대로 남아요.", apk)
-                    return@runCatching
+                    best = ver to apk
                 }
+                val b = best ?: return@runCatching
+                if (newer(b.first, cur))
+                    state.value = Update(b.first, "지금 버전은 $cur 이에요. 업데이트를 누르면 받아서 설치 화면을 열어요. 체크 기록은 그대로 남아요.", b.second)
             }
         }
     }
