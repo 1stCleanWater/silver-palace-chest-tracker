@@ -46,6 +46,10 @@
   #testimg { max-width:220px; max-height:220px; image-rendering:pixelated; border:1px solid var(--line); display:none; }
   kbd { background:#333; border-radius:3px; padding:0 4px; font:11px monospace; }
   .hk { width:58px; text-align:center; text-transform:uppercase; }
+  #map.selmode, #map.selmode .mk { cursor:crosshair; }
+  #sel { position:absolute; display:none; border:2px dashed var(--ok); background:#5fcf8a22; pointer-events:none; z-index:4; }
+  #sel span { position:absolute; left:4px; top:2px; color:var(--ok); font-weight:700; text-shadow:0 0 3px #000; white-space:nowrap; }
+  .mk.insel { box-shadow:0 0 0 3px var(--ok); }
   #tip { position:absolute; z-index:8; background:#000d; padding:3px 7px; border-radius:4px; pointer-events:none; display:none; white-space:nowrap; }
 </style>
 </head>
@@ -58,7 +62,7 @@
   <button id="followBtn" title="내 위치 따라가기">◎</button>
   <button id="setBtn" title="설정">⚙</button>
 </div>
-<div id="map"><div id="world"><div id="me"></div></div><div id="cross"></div></div>
+<div id="map"><div id="world"><div id="me"></div></div><div id="cross"></div><div id="sel"><span></span></div></div>
 <div id="tip"></div>
 <div id="toasts"></div>
 
@@ -105,6 +109,7 @@
   <div class="row"><input class="hk" data-k="minimap"> 미니맵 영역 지정</div>
   <div class="row"><input class="hk" data-k="template"> 획득 알림 캡처</div>
   <div class="row"><input class="hk" data-k="icon"> 미니맵 상자 아이콘 캡처</div>
+  <p class="hint"><b>범위 체크:</b> 지도에서 <kbd>Shift</kbd>를 누른 채 드래그하면 사각형 안의 상자를 한 번에 체크해요 ("체크할 종류" 중 지도에 보이는 것만). <kbd>Esc</kbd>로 취소, <kbd>F9</kbd> 한 번으로 통째로 되돌려요.</p>
   <p class="hint">지도 마커를 클릭해도 체크/해제돼요. 위치를 못 찾을 땐 단축키가 <b>지도 가운데(+)</b> 기준으로 체크해요.</p>
 
   <h3>loreden 사이트와 맞추기</h3>
@@ -146,14 +151,18 @@ function fit() { const r = map.getBoundingClientRect(); S.z = Math.min(r.width/4
 
 // 지도 끌기 / 휠 확대
 let drag = null;
-map.addEventListener("pointerdown", e => { drag = { x:e.clientX, y:e.clientY, tx:S.tx, ty:S.ty, moved:false }; map.setPointerCapture(e.pointerId); });
+map.addEventListener("pointerdown", e => {
+  if (e.shiftKey && !S.calib && S.markers.length) { startSel(e); return; }
+  drag = { x:e.clientX, y:e.clientY, tx:S.tx, ty:S.ty, moved:false }; map.setPointerCapture(e.pointerId); });
 map.addEventListener("pointermove", e => {
+  if (sel) { moveSel(e); return; }
   if (!drag) return;
   const dx = e.clientX-drag.x, dy = e.clientY-drag.y;
   if (Math.abs(dx)+Math.abs(dy) > 4) { drag.moved = true; map.classList.add("drag"); if (S.follow) setFollow(false); }
   S.tx = drag.tx+dx; S.ty = drag.ty+dy; apply();
 });
 map.addEventListener("pointerup", e => {
+  if (sel) { endSel(e); return; }
   map.classList.remove("drag");
   const d = drag; drag = null;
   if (d && !d.moved && S.calib) {
@@ -176,9 +185,56 @@ map.addEventListener("wheel", e => {
 }, { passive:false });
 window.addEventListener("resize", apply);
 
+// 범위 체크: Shift 누른 채 드래그 → 사각형 안의 상자를 한 번에 체크 (F9로 통째로 되돌리기)
+let sel = null;
+function areaKinds() {
+  const show = new Set(S.settings.show_kinds || []);
+  return new Set((S.settings.auto_kinds || []).filter(k => show.has(k) && k !== "teleporter"));
+}
+function toWorld(cx, cy) { const r = map.getBoundingClientRect(); return [(cx - r.left - S.tx) / S.z, (cy - r.top - S.ty) / S.z]; }
+function selIds(x1, y1, x2, y2) {   // app.py / area.py 의 ids_in_rect 와 같은 기준
+  const kinds = areaKinds(), l = Math.min(x1, x2), r = Math.max(x1, x2), t = Math.min(y1, y2), b = Math.max(y1, y2);
+  return S.markers.filter(m => kinds.has(m.k) && !S.found.has(m.id) && m.x >= l && m.x <= r && m.y >= t && m.y <= b).map(m => m.id);
+}
+function clearInsel() { if (sel) sel.ids.forEach(id => { const el = S.els.get(id); el && el.classList.remove("insel"); }); }
+function startSel(e) {
+  sel = { x:e.clientX, y:e.clientY, ids:[], moved:false };
+  map.setPointerCapture(e.pointerId); tip.style.display = "none";
+}
+function moveSel(e) {
+  if (Math.abs(e.clientX - sel.x) + Math.abs(e.clientY - sel.y) > 4) sel.moved = true;
+  if (!sel.moved) return;
+  const r = map.getBoundingClientRect(), box = $("sel");
+  box.style.display = "block";
+  box.style.left = Math.min(sel.x, e.clientX) - r.left + "px"; box.style.top = Math.min(sel.y, e.clientY) - r.top + "px";
+  box.style.width = Math.abs(e.clientX - sel.x) + "px"; box.style.height = Math.abs(e.clientY - sel.y) + "px";
+  clearInsel();
+  sel.ids = selIds(...toWorld(sel.x, sel.y), ...toWorld(e.clientX, e.clientY));
+  sel.ids.forEach(id => { const el = S.els.get(id); el && el.classList.add("insel"); });
+  box.firstChild.textContent = sel.ids.length ? `${sel.ids.length}개 체크` : "체크할 상자 없음";
+}
+function cancelSel() { clearInsel(); $("sel").style.display = "none"; sel = null; }
+async function endSel(e) {
+  const s = sel; cancelSel();
+  if (!s.moved) {   // Shift+클릭은 평소 클릭과 똑같이 체크/해제
+    const el = document.elementsFromPoint(e.clientX, e.clientY).find(n => n.classList && n.classList.contains("mk"));
+    if (el && el.dataset.id) toggle(+el.dataset.id);
+    return;
+  }
+  const n = await api.check_area(...toWorld(s.x, s.y), ...toWorld(e.clientX, e.clientY));
+  if (!n) toast("이 범위에는 체크할 상자가 없어요");
+}
+window.addEventListener("keydown", e => {
+  if (e.key === "Shift") map.classList.add("selmode");
+  if (e.key === "Escape" && sel) cancelSel();
+});
+window.addEventListener("keyup", e => { if (e.key === "Shift") map.classList.remove("selmode"); });
+window.addEventListener("blur", () => map.classList.remove("selmode"));
+
 // 마커 이름 툴팁
 const tip = $("tip");
 map.addEventListener("mousemove", e => {
+  if (sel) return;
   const el = e.target.classList && e.target.classList.contains("mk") ? e.target : null;
   if (!el) { tip.style.display="none"; return; }
   const m = S.byId.get(+el.dataset.id);
@@ -219,7 +275,7 @@ function setFound(id, on, how) {
   if (how === "auto") toast(`✓ 자동 체크: ${name}`);
   else if (how === "manual") toast(`✓ 체크: ${name}`);
   else if (how === "minimap") toast(`✓ 미니맵에 없어서 체크: ${name}`);
-  if (on && how !== "click" && m && !S.follow) centerOn(m.x, m.y);
+  if (on && how !== "click" && how !== "area" && m && !S.follow) centerOn(m.x, m.y);
 }
 function toast(t) { const d = document.createElement("div"); d.className="toast"; d.textContent=t; $("toasts").appendChild(d); setTimeout(()=>d.remove(), 3600); }
 function setStatus(t, cls) { $("status").textContent = t; $("dot").className = cls || ""; }
@@ -231,6 +287,10 @@ window.onPush = msg => {
     case "toast": toast(msg.text); break;
     case "markers": S.markers = msg.markers; drawMarkers(); break;
     case "found": setFound(msg.id, msg.on, msg.how); break;
+    case "found_many":
+      msg.ids.forEach(id => setFound(id, msg.on, msg.how));
+      if (msg.on) toast(`✓ 범위 체크 ${msg.ids.length}개 (F9로 한 번에 되돌리기)`);
+      break;
     case "settings": S.settings = msg.settings; fillSettings(); break;
     case "pos": {
       S.me = msg; const me = $("me"); me.style.display="block"; me.classList.remove("stale");

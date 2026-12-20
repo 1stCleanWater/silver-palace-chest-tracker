@@ -24,6 +24,7 @@ import numpy as np
 MSS = getattr(mss, "MSS", None) or mss.mss
 import webview
 
+from area import ids_in_rect
 from vision import MinimapIcons, PickupDetector, WorldMap, find_arrow
 
 TITLE = "실버팰리스 상자 트래커"
@@ -168,6 +169,28 @@ class Tracker:
                 return
         self.save()
         self.push(type="found", id=mid, on=on, how=how)
+
+    def mark_many(self, ids, how="area"):
+        """여러 개를 한 번에 체크. F9 한 번으로 통째로 되돌릴 수 있게 묶어서 기록한다."""
+        with self.lock:
+            new = [i for i in dict.fromkeys(ids) if i not in self.found]
+            if not new:
+                return []
+            self.found.update(new)
+            self.undo.append(list(new))  # 목록 = 범위 체크 한 번
+        self.save()
+        self.push(type="found_many", ids=new, on=True, how=how)
+        return new
+
+    def area_kinds(self):
+        """범위 체크 대상 = 체크할 종류 중 지금 지도에 보이는 것 (텔레포터 제외)."""
+        s = self.settings
+        return set(s["auto_kinds"]) & set(s["show_kinds"]) - {"teleporter"}
+
+    def check_area(self, x1, y1, x2, y2):
+        with self.lock:
+            ids = ids_in_rect(self.markers, x1, y1, x2, y2, self.area_kinds(), self.found)
+        return self.mark_many(ids, "area")
 
     def nearest(self, x, y, radius, kinds):
         best, bd = None, radius
@@ -333,9 +356,19 @@ class Tracker:
 
     def undo_last(self, sct=None):
         while self.undo:
-            mid = self.undo.pop()
-            if mid in self.found:
-                self.mark(mid, False, "undo")
+            entry = self.undo.pop()
+            if isinstance(entry, list):  # 범위 체크 한 번 = 통째로 취소
+                with self.lock:
+                    ids = [i for i in entry if i in self.found]
+                    self.found.difference_update(ids)
+                if not ids:
+                    continue
+                self.save()
+                self.push(type="found_many", ids=ids, on=False, how="undo")
+                self.toast(f"범위 체크 {len(ids)}개를 취소했어요")
+                return
+            if entry in self.found:
+                self.mark(entry, False, "undo")
                 self.toast("마지막 체크를 취소했어요")
                 return
         self.toast("되돌릴 체크가 없어요")
@@ -458,6 +491,10 @@ class Api:
         t = self._t
         t.mark(mid, mid not in t.found, "click")
         return mid in t.found
+
+    def check_area(self, x1, y1, x2, y2):
+        """지도에서 Shift+드래그한 사각형(지도 픽셀) 안의 상자를 한 번에 체크. 체크한 개수를 돌려준다."""
+        return len(self._t.check_area(x1, y1, x2, y2))
 
     def set_setting(self, key, val):
         t = self._t
