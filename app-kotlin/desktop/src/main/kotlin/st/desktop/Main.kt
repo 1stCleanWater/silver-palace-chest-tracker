@@ -64,9 +64,32 @@ fun main() {
                 Win.makeNoActivate(window)
                 window.opacity = p.opacity
             }
+            LaunchedEffect(AppState.bigWin) {
+                if (AppState.bigWin) {
+                    // 트래커 창이 있는 모니터를 가득 채움.
+                    // 그 모니터가 게임 화면이면 왼쪽 위 미니맵은 가리지 않게 그 오른쪽부터 (미니맵 인식이 계속 되도록)
+                    val sc = window.graphicsConfiguration.defaultTransform.scaleX.toFloat()
+                    val wr = Win.windowRect(window)
+                    val game = Win.gameMonitor()
+                    val mon = wr?.let { Win.monitorOf(it.x + it.w / 2, it.y + it.h / 2) } ?: game
+                    val left = if (mon != game) mon.x
+                        else (AppState.prefs.minimap?.let { it[0] + it[2] + 24 } ?: (mon.x + mon.w / 5)).coerceAtLeast(mon.x)
+                    // AWT 좌표는 창이 있는 모니터 배율 기준: 같은 모니터 안에서 위치 차이만큼 옮김
+                    val cur = state.position
+                    if (wr != null && cur is WindowPosition.Absolute)
+                        state.position = WindowPosition(cur.x + ((left - wr.x) / sc).dp, cur.y + ((mon.y - wr.y) / sc).dp)
+                    else state.position = WindowPosition((left / sc).dp, (mon.y / sc).dp)
+                    state.size = DpSize(((mon.x + mon.w - left) / sc).dp, (mon.h / sc).dp)
+                    AppState.log("창 크게  창=$wr 모니터=$mon 게임=$game 배율=$sc → ${state.position} ${state.size}")
+                } else {
+                    state.size = SIZES[p.sizeIdx.coerceIn(0, 2)]
+                    state.position = p.win?.let { WindowPosition(it[0].dp, it[1].dp) } ?: WindowPosition(Alignment.TopEnd)
+                    AppState.log("창 원래대로 → ${state.position} ${state.size}")
+                }
+            }
             LaunchedEffect(state.position) {
                 val pos = state.position
-                if (pos is WindowPosition.Absolute) { p.win = listOf(pos.x.value.toInt(), pos.y.value.toInt()); AppState.savePrefs() }
+                if (pos is WindowPosition.Absolute && !AppState.bigWin) { p.win = listOf(pos.x.value.toInt(), pos.y.value.toInt()); AppState.savePrefs() }
             }
             MaterialTheme(colorScheme = darkColorScheme(primary = GOLD)) {
                 MainUi(onSize = { i -> p.sizeIdx = i; state.size = SIZES[i]; AppState.savePrefs() },
@@ -99,6 +122,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.MainUi(onSize: (Int) -> 
                 Btn("↶자동", false) { core?.undo(auto = true) }
                 Btn("◎", view.follow) { view.follow = !view.follow; if (view.follow) view.mini = false }
                 Btn("미니맵", view.mini) { view.mini = !view.mini; if (view.mini) view.follow = false }
+                Btn("⛶", AppState.bigWin) { AppState.bigWin = !AppState.bigWin }
                 Btn("⚙", showSettings) { showSettings = !showSettings }
                 Btn("✕", false) { onClose() }
             }
@@ -185,7 +209,7 @@ private fun Settings(onSize: (Int) -> Unit, onOpacity: (Float) -> Unit) {
         Text("게임 미니맵 위치는 자동으로 찾아요. 위치가 이상하면 다시 찾게 하세요.", color = Color.Gray, fontSize = 11.sp)
         Btn("미니맵 다시 찾기", false) { AppState.refindMinimap() }
         Text("단축키 (게임 중에도 작동)", color = GOLD, fontSize = 12.sp)
-        Text("F8 근처 체크 · F9 되돌리기(직접 체크) · Shift+F9 자동 체크 되돌리기 · F10 자동 체크 켜기/끄기 · M 큰 지도 점 표시 · Esc 큰 지도 점 끄기\n" +
+        Text("F8 근처 체크 · F9 되돌리기(직접 체크) · Shift+F9 자동 체크 되돌리기 · F7 창 크게/원래대로 · F10 자동 체크 켜기/끄기 · M 큰 지도 점 표시 · Esc 큰 지도 점 끄기\n" +
             "Shift+끌기: 범위 체크 · 지도 점 클릭: 체크/해제 · 휠: 확대",
             color = Color.LightGray, fontSize = 11.sp)
         Text("기록", color = GOLD, fontSize = 12.sp)

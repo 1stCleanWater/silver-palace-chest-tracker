@@ -61,6 +61,7 @@ object AppState {
     var dots by mutableStateOf<List<Dot>>(emptyList())
     var dotsMon by mutableStateOf<PxRect?>(null)
     var bigmapOn by mutableStateOf(false)
+    var bigWin by mutableStateOf(false)   // F7: 트래커 창을 화면 가득 (미니맵 자리는 비워 둠)
     var tiles by mutableStateOf<Map<Int, Image>>(emptyMap())
     @Volatile var core: TrackerCore? = null
     val prefs: DesktopPrefs = runCatching { GameData.json.decodeFromString<DesktopPrefs>(prefsFile.readText()) }.getOrDefault(DesktopPrefs())
@@ -292,6 +293,7 @@ object AppState {
                 val c = core ?: return
                 when (e.keyCode) {
                     NativeKeyEvent.VC_F8 -> c.checkNearest()
+                    NativeKeyEvent.VC_F7 -> bigWin = !bigWin
                     // F9: 직접 한 체크 되돌리기, Shift+F9: 자동 체크 되돌리기
                     NativeKeyEvent.VC_F9 -> c.undo(auto = e.modifiers and NativeKeyEvent.SHIFT_MASK != 0)
                     NativeKeyEvent.VC_F10 -> setRunning(!c.settings.running)
