@@ -114,7 +114,7 @@ fun AppMap() {
                     c.toggle(hit.first.id)
                     val on = hit.first.id in c.found
                     if (on) flashId = hit.first.id
-                    Toast.makeText(ctx, "${GameData.nameOf(hit.first)} ${if (on) "체크" else "체크 해제"}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, "${GameData.labelOf(hit.first)} ${if (on) "체크" else "체크 해제"}", Toast.LENGTH_SHORT).show()
                 }
             }
         ) {

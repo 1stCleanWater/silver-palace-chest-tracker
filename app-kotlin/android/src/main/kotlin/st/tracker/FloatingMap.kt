@@ -336,7 +336,7 @@ class FloatingMap(private val svc: TrackerService) {
                 ?.takeIf { (_, s) -> hypot(s[0] - x, s[1] - y) < dp(16f) } ?: return
             core.toggle(hit.first.id)
             if (hit.first.id in core.found) flash(hit.first)
-            toast("${GameData.nameOf(hit.first)} ${if (hit.first.id in core.found) "체크" else "체크 해제"}")
+            toast("${GameData.labelOf(hit.first)} ${if (hit.first.id in core.found) "체크" else "체크 해제"}")
             invalidate()
         }
     }

@@ -263,7 +263,7 @@ fun MapView(st: MapViewState) {
                 GameData.glyphOf(m), m.s != "safe" && kd?.glyphDark == true)
             if (hp != null) { val dd = (o - hp).getDistance(); if (dd < hovD) { hovD = dd; hov = m to o } }
         }
-        hov?.let { (m, o) -> drawLabel(painter, o, GameData.nameOf(m) + (m.nm?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "") + if (m.id in fnd) " (체크됨)" else "") }
+        hov?.let { (m, o) -> drawLabel(painter, o, GameData.labelOf(m) + if (m.id in fnd) " (체크됨)" else "") }
         // 나
         if (p != null) {
             val o = t.toScreen(p.x, p.y)

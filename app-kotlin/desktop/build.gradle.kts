@@ -30,7 +30,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi)
             packageName = "SilverTracker"
-            packageVersion = "1.0.0"
+            packageVersion = "1.1.0"
             modules("java.instrument", "jdk.unsupported")
             windows { console = false; shortcut = true; menu = true }
         }

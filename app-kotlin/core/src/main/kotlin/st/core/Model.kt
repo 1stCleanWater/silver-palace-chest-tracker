@@ -12,6 +12,7 @@ data class Marker(
     val x: Double,
     val y: Double,
     val nm: String? = null,
+    val cd: String? = null,   // 비밀번호 퀴즈(금고·잠긴 상자)의 비밀번호
 ) {
     /** 표시 종류 키. 전투·탐험·의뢰·출몰 구역은 세부 종류까지 나눠서 켜고 끔 */
     val key: String get() = if (s != null && k in GameData.SPLIT) "$k:$s" else k
@@ -135,6 +136,10 @@ object GameData {
     fun kindOf(m: Marker) = KIND_BY_KEY[m.key]
     fun nameOf(m: Marker) = if (m.s == "safe") "도전자의 금고" else KIND_NAMES[m.key] ?: m.k
     /** 점 안 글자. 금고는 따로 */
+    /** 마우스 올리면 보여 줄 글: 종류 · 이름 · 비밀번호 */
+    fun labelOf(m: Marker) = nameOf(m) +
+        (m.nm?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "") +
+        (m.cd?.takeIf { it.isNotBlank() }?.let { " · 비밀번호 $it" } ?: "")
     fun glyphOf(m: Marker) = if (m.s == "safe") "금" else KIND_BY_KEY[m.key]?.glyph ?: ""
 }
 
