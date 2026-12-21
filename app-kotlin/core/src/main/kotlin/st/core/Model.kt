@@ -134,13 +134,34 @@ object GameData {
     val KIND_BY_KEY = KINDS.associateBy { it.key }
     val KIND_NAMES = KINDS.associate { it.key to it.name }
     fun kindOf(m: Marker) = KIND_BY_KEY[m.key]
-    fun nameOf(m: Marker) = if (m.s == "safe") "도전자의 금고" else KIND_NAMES[m.key] ?: m.k
-    /** 점 안 글자. 금고는 따로 */
+    /** 미니 퀴즈 세부 종류: 이름, 점 글자 (loreden 지도와 같은 이름) */
+    val PUZZLES = mapOf(
+        "maze" to ("벽 위의 게임" to "벽"),
+        "grid" to ("고장난 전력망 차단" to "전"),
+        "streetscape" to ("거리 풍경 재현" to "거"),
+        "ruins" to ("유적 복원" to "유"),
+        "spinotrode" to ("극추 재가동" to "극"),
+        "lighting" to ("고장난 조명 교정" to "조"),
+        "gate" to ("전동문 잠금 해제" to "문"),
+        "code" to ("탐문의 잠긴 상자" to "비"),
+    )
+    fun nameOf(m: Marker) = when {
+        m.s == "safe" -> "도전자의 금고"
+        m.k == "puzzle" && m.s in PUZZLES -> "미니 퀴즈 · " + PUZZLES.getValue(m.s!!).first
+        else -> KIND_NAMES[m.key] ?: m.k
+    }
     /** 마우스 올리면 보여 줄 글: 종류 · 이름 · 비밀번호 */
-    fun labelOf(m: Marker) = nameOf(m) +
-        (m.nm?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "") +
-        (m.cd?.takeIf { it.isNotBlank() }?.let { " · 비밀번호 $it" } ?: "")
-    fun glyphOf(m: Marker) = if (m.s == "safe") "금" else KIND_BY_KEY[m.key]?.glyph ?: ""
+    fun labelOf(m: Marker): String {
+        val n = nameOf(m)
+        return n + (m.nm?.takeIf { it.isNotBlank() && !n.endsWith(it) }?.let { " · $it" } ?: "") +
+            (m.cd?.takeIf { it.isNotBlank() }?.let { " · 비밀번호 $it" } ?: "")
+    }
+    /** 점 안 글자. 금고와 퀴즈 세부 종류는 따로 */
+    fun glyphOf(m: Marker) = when {
+        m.s == "safe" -> "금"
+        m.k == "puzzle" && m.s in PUZZLES -> PUZZLES.getValue(m.s!!).second
+        else -> KIND_BY_KEY[m.key]?.glyph ?: ""
+    }
 }
 
 /** 범위 안의 체크 안 된 표시들 (PC판 area.py 와 같은 기준) */
