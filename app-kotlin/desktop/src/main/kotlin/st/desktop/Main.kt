@@ -95,6 +95,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.MainUi(onSize: (Int) -> 
                 Btn(if (core?.settings?.running == true) "■ 감지" else "▶ 감지", core?.settings?.running == true) {
                     core?.let { AppState.setRunning(!it.settings.running) }
                 }
+                Btn("↶", false) { core?.let { if (it.undo() > 0) AppState.toast("되돌렸어요") } }
                 Btn("◎", view.follow) { view.follow = !view.follow; if (view.follow) view.mini = false }
                 Btn("미니맵", view.mini) { view.mini = !view.mini; if (view.mini) view.follow = false }
                 Btn("⚙", showSettings) { showSettings = !showSettings }

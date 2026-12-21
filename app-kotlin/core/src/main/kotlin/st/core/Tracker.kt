@@ -30,7 +30,7 @@ class TrackerCore(
     private val lock = Any()
     private val foundSet = LinkedHashSet(state.found)
     val found: Set<Long> get() = synchronized(lock) { foundSet.toSet() }
-    private val undoStack = ArrayDeque<List<Long>>()
+    private val undoStack = ArrayDeque<Pair<Boolean, List<Long>>>()   // (자동 체크인가, ids)
     private val miss = HashMap<Long, Int>()
     private val seenAgain = HashMap<Long, Int>()
     val byId = markers.associateBy { it.id }
@@ -51,7 +51,7 @@ class TrackerCore(
     fun mark(id: Long, on: Boolean, how: String, why: String = "") {
         logFn("${if (on) "체크" else "해제"}  id=$id  방법=$how  $why")
         synchronized(lock) {
-            if (on) { if (!foundSet.add(id)) return; undoStack.addLast(listOf(id)) }
+            if (on) { if (!foundSet.add(id)) return; undoStack.addLast((how == "minimap" || how == "pickup") to listOf(id)) }
             else if (!foundSet.remove(id)) return
         }
         save()
@@ -62,7 +62,7 @@ class TrackerCore(
         val new = synchronized(lock) {
             val n = ids.distinct().filter { it !in foundSet }
             if (n.isEmpty()) return emptyList()
-            foundSet.addAll(n); undoStack.addLast(n); n
+            foundSet.addAll(n); undoStack.addLast(false to n); n
         }
         logFn("범위 체크  ${new.size}개  방법=$how")
         save()
@@ -74,9 +74,13 @@ class TrackerCore(
 
     fun undo(): Int {
         val last = synchronized(lock) {
-            while (undoStack.isNotEmpty()) {
-                val e = undoStack.removeLast().filter { it in foundSet }
-                if (e.isNotEmpty()) { foundSet.removeAll(e.toSet()); return@synchronized e }
+            // 직접 한 체크(클릭·F8·범위)를 먼저 되돌림. 그사이 자동 체크가 끼어도 방금 누른 게 풀리게
+            for (manualFirst in listOf(true, false)) {
+                val it = undoStack.indices.reversed().firstOrNull { i ->
+                    (!manualFirst || !undoStack[i].first) && undoStack[i].second.any { id -> id in foundSet }
+                } ?: continue
+                val e = undoStack.removeAt(it).second.filter { id -> id in foundSet }
+                foundSet.removeAll(e.toSet()); return@synchronized e
             }
             null
         } ?: run { onToast("되돌릴 체크가 없어요"); return 0 }

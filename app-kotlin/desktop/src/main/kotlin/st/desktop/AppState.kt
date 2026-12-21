@@ -10,6 +10,7 @@ import com.github.kwhat.jnativehook.keyboard.NativeKeyListener
 import kotlinx.serialization.Serializable
 import org.jetbrains.skia.Image
 import org.opencv.core.Rect
+import org.opencv.core.Mat
 import org.opencv.core.Scalar
 import org.opencv.imgcodecs.Imgcodecs
 import org.opencv.imgproc.Imgproc
@@ -170,6 +171,7 @@ object AppState {
             lastFind = now
             val mon = Win.gameMonitor()
             val shot = Win.grab(mon) ?: return
+            hideSelf(shot, mon)
             val found = MiniVision.findMinimap(shot, c.world)
             if (found == null) {
                 if (r == null) { status = "미니맵을 못 찾았어요. 게임 화면(미니맵 보이는 곳)을 띄워 주세요"; statusOk = false }
@@ -219,6 +221,14 @@ object AppState {
 
     fun closeBigmap() { bigmapOn = false }
 
+    /** 캡처에서 트래커 창을 검게 지움. 트래커 지도가 게임 큰 지도·미니맵으로 오인식되지 않게 */
+    fun hideSelf(img: Mat, mon: PxRect) {
+        val w = mainWindow ?: return
+        val r = Win.windowRect(w) ?: return
+        Imgproc.rectangle(img, org.opencv.core.Point((r.x - mon.x).toDouble(), (r.y - mon.y).toDouble()),
+            org.opencv.core.Point((r.x - mon.x + r.w).toDouble(), (r.y - mon.y + r.h).toDouble()), Scalar(0.0, 0.0, 0.0), -1)
+    }
+
     private fun bigmapLoop() {
         val c = core ?: return
         val mon = Win.gameMonitor()
@@ -229,7 +239,8 @@ object AppState {
         while (bigmapOn) {
             val img = Win.grab(mon)
             if (img != null) {
-                // 미니맵 자리는 가림 (작은 지도 그림이라 헷갈림). 트래커 창은 캡처에 안 찍힘
+                hideSelf(img, mon)
+                // 미니맵 자리는 가림 (작은 지도 그림이라 헷갈림)
                 prefs.minimap?.let { m ->
                     Imgproc.rectangle(img, org.opencv.core.Point((m[0] - mon.x).toDouble(), (m[1] - mon.y).toDouble()),
                         org.opencv.core.Point((m[0] - mon.x + m[2]).toDouble(), (m[1] - mon.y + m[3]).toDouble()), Scalar(0.0, 0.0, 0.0), -1)

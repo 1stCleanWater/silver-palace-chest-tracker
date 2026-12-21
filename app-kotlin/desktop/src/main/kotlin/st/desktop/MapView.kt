@@ -60,6 +60,7 @@ class MapViewState {
     var sel by mutableStateOf<Pair<Offset, Offset>?>(null)
     var flashId by mutableStateOf(-1L)
     var hover by mutableStateOf<Offset?>(null)   // 마우스 위치 (점 이름 보여 주기)
+    var frozen by mutableStateOf<st.core.Position?>(null) // 마우스가 지도 위에 있는 동안 화면 기준 위치 고정 (점이 움직여 클릭이 빗나가지 않게)
 }
 
 /** 점 그리기: 그룹마다 모양, 안에 종류 글자 한 자 */
@@ -142,7 +143,7 @@ fun MapView(st: MapViewState) {
     LaunchedEffect(st.flashId) { if (st.flashId >= 0) { kotlinx.coroutines.delay(1200); st.flashId = -1 } }
 
     fun tf(size: Size): Tf {
-        val p = AppState.pos   // 클릭·휠 처리(pointerInput)는 처음 값만 잡고 있으니 매번 새로 읽음
+        val p = st.frozen ?: AppState.pos   // 클릭·휠 처리(pointerInput)는 처음 값만 잡고 있으니 매번 새로 읽음
         return if (st.mini && p != null) {
             val worldR = AppState.miniHalf * p.loc.scale
             val z = min(size.width, size.height) / 2 / (worldR * 1.1) * st.miniMul
@@ -165,8 +166,9 @@ fun MapView(st: MapViewState) {
                         val t = tf(sz); val (wx, wy) = t.toWorld(Offset(sz.width / 2, sz.height / 2))
                         startC = wx.toFloat() to wy.toFloat()
                     }
-                    PointerEventType.Exit -> st.hover = null
+                    PointerEventType.Exit -> { st.hover = null; if (down == null) st.frozen = null }
                     PointerEventType.Move -> {
+                        if (st.frozen == null) st.frozen = AppState.pos
                         st.hover = if (down == null) ch.position else null
                         val d = down ?: continue
                         if (!moved && (ch.position - d).getDistance() > 4) moved = true
@@ -232,7 +234,7 @@ fun MapView(st: MapViewState) {
         val t = tf(size)
         // 지도 타일
         val p = pos
-        val angle = if (st.mini && p != null) p.loc.angle else 0.0
+        val angle = (st.frozen ?: p)?.takeIf { st.mini }?.loc?.angle ?: 0.0
         rotate((-angle).toFloat(), Offset(size.width / 2, size.height / 2)) {
             translate(size.width / 2, size.height / 2) {
                 scale(t.z.toFloat(), t.z.toFloat(), Offset.Zero) {
