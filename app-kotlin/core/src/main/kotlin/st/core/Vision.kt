@@ -309,6 +309,47 @@ class MinimapIcons {
 }
 
 object MiniVision {
+    /**
+     * 분실 소포 같은 것에 가까이 가면 아이콘 대신 뜨는 금색 반투명 범위 원.
+     * 노란 기운((R+G)/2-B)이 둘레보다 확 높은 원을 찾는다. 못 찾으면 null. 돌려주는 값: [x, y, r] (미니맵 px)
+     * 누런 바닥을 범위로 잘못 볼 수도 있는데, 그러면 그 근처 판단만 잠깐 미뤄질 뿐이라 괜찮음.
+     */
+    fun findGoldArea(bgr: Mat, minContrast: Double = 25.0): DoubleArray? {
+        val h = bgr.rows(); val w = bgr.cols()
+        val ch = ArrayList<Mat>(); Core.split(bgr, ch)
+        val b = Mat(); val g = Mat(); val r = Mat()
+        ch[0].convertTo(b, CvType.CV_32F); ch[1].convertTo(g, CvType.CV_32F); ch[2].convertTo(r, CvType.CV_32F)
+        val y = Mat(); Core.addWeighted(r, 0.5, g, 0.5, 0.0, y); Core.subtract(y, b, y)
+        Imgproc.GaussianBlur(y, y, Size(0.0, 0.0), 3.0)
+        val R = min(w, h) / 2.0 * 0.92; val cx = w / 2.0; val cy = h / 2.0
+        val inMap = Mat.zeros(h, w, CvType.CV_8U)
+        Imgproc.circle(inMap, Point(cx, cy), (R * 0.95).toInt(), Scalar(255.0), -1)
+        val yn = Mat(); Core.normalize(y, yn, 0.0, 255.0, Core.NORM_MINMAX, CvType.CV_8U, inMap)
+        val circles = Mat()
+        Imgproc.HoughCircles(yn, circles, Imgproc.HOUGH_GRADIENT, 1.5, 15.0, 40.0, 12.0, (R * 0.25).toInt(), (R * 0.6).toInt())
+        var best: DoubleArray? = null; var bestCon = minContrast
+        val fy = FloatArray(w * h); y.get(0, 0, fy)
+        val fm = ByteArray(w * h); inMap.get(0, 0, fm)
+        for (i in 0 until min(circles.cols(), 8)) {
+            val c = circles.get(0, i)
+            val x0 = c[0]; val y0 = c[1]; val rr = c[2]
+            var si = 0.0; var ni = 0; var sa = 0.0; var na = 0
+            val ext = (rr * 1.6).toInt()
+            for (yy in max(0, (y0 - ext).toInt()) until min(h, (y0 + ext).toInt() + 1))
+                for (xx in max(0, (x0 - ext).toInt()) until min(w, (x0 + ext).toInt() + 1)) {
+                    val k = yy * w + xx
+                    if (fm[k].toInt() == 0) continue
+                    val d = hypot(xx - x0, yy - y0)
+                    if (d < rr * 0.85) { si += fy[k]; ni++ } else if (d > rr * 1.15 && d < rr * 1.6) { sa += fy[k]; na++ }
+                }
+            if (ni < 50 || na < 50) continue
+            val con = si / ni - sa / na
+            if (con > bestCon) { bestCon = con; best = doubleArrayOf(x0, y0, rr) }
+        }
+        listOf(b, g, r, y, yn, inMap, circles).forEach { it.release() }; ch.forEach { it.release() }
+        return best
+    }
+
     /** 미니맵 가운데 근처의 금색 플레이어 화살표 중심 (u, v). 못 찾으면 null */
     fun findArrow(bgr: Mat): DoubleArray? {
         val h = bgr.rows(); val w = bgr.cols()

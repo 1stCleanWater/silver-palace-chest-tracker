@@ -134,3 +134,15 @@ class BigMapTest {
         println("광장 = (${p[0].toInt()},${p[1].toInt()})")
     }
 }
+
+class GoldAreaTest {
+    init { nu.pattern.OpenCV.loadLocally() }
+    @Test fun findsAreaOnUsersMinimap() {
+        val f = File(System.getProperty("java.io.tmpdir"), "claude/a7fdd9a27c81c123/fa8bafb0-cb2b-406b-87eb-7c0b39348a24/images/6.png")
+        val img = Imgcodecs.imread(f.path).takeIf { !it.empty() } ?: return
+        val a = assertNotNull(MiniVision.findGoldArea(img.submat(Rect(104, 29, 172, 172))))
+        println("범위 원 ${a.map { it.toInt() }}")
+        // 금색 범위는 미니맵 가운데(내 위치)에서 약간 아래쪽, 반지름 35~45 정도
+        assertTrue(hypot(a[0] - 86, a[1] - 105) < 15 && a[2] in 28.0..50.0)
+    }
+}

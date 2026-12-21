@@ -135,6 +135,9 @@ class TrackerCore(
 
     private fun healThr(m: Marker) = if (m.k == "lost-package") 0.75 else 0.85
 
+    /** 가까이 가면 범위 원으로 바뀌는 종류 */
+    private val AREA_KINDS = setOf("lost-package")
+
     class IconSeen(val m: Marker, val u: Double, val v: Double, val score: Double)
 
     /** 지금 미니맵에 보여야 할 표시들과 아이콘 일치도 */
@@ -182,8 +185,13 @@ class TrackerCore(
         var changed = false
         for (s in todo) if (s.score >= thr(s.m) && seen.add(s.m.k)) changed = true
         if (changed) { settings.iconKindsOk = seen.sorted(); save() }
+        // 분실 소포는 가까이 가면 아이콘 대신 금색 범위 원이 떠서 아이콘이 '없어진' 것처럼 보임 → 범위 원 안은 판단 안 함
+        val area = if (todo.any { it.m.k in AREA_KINDS && it.score < thr(it.m) }) MiniVision.findGoldArea(mini) else null
         for (s in todo) {
             if (s.m.k !in seen) continue   // 그 종류 아이콘을 한 번도 못 봤으면 캡처가 잘못됐을 수 있으니 체크 안 함
+            if (area != null && s.m.k in AREA_KINDS && hypot(s.u - area[0], s.v - area[1]) < area[2] * 1.4) {
+                miss[s.m.id] = 0; continue
+            }
             if (s.score >= thr(s.m)) miss[s.m.id] = 0
             else {
                 val n = (miss[s.m.id] ?: 0) + 1
