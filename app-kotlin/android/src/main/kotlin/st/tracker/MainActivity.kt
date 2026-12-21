@@ -125,6 +125,8 @@ class MainActivity : ComponentActivity() {
                     if (u.url != null) Button(enabled = !u.busy, onClick = { Updater.install(this@MainActivity, u) }) {
                         Text(if (u.busy) "받는 중…" else "업데이트")
                     }
+                    Text("설치할 때 'Google Play 프로텍트 · 유해한 앱 차단됨' 창이 뜨면 '세부정보 더보기'를 눌러 펼친 뒤 '무시하고 설치하기'를 누르세요. ('확인'을 누르면 설치가 취소돼요)",
+                        color = Color.LightGray, fontSize = 12.sp)
                 }
             }
 
