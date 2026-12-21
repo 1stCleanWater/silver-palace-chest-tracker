@@ -86,10 +86,15 @@ fun AppMap() {
             .pointerInput(Unit) {
                 detectTransformGestures { centroid, pan, zoom, _ ->
                     val nz = (z * zoom).coerceIn(0.08f, 4f)
-                    // 두 손가락 가운데를 기준으로 확대, 끌면 따라가기 끔
+                    // 따라가는 중: 두 손가락 확대는 내 위치 기준 그대로, 한 손가락으로 끌면 따라가기를 끄고 옮김.
+                    // (전에는 한 번에 2px 넘게 움직일 때만 따라가기가 꺼져서, 천천히 끌면 지도가 계속 내 위치로 돌아왔음)
+                    if (follow && Repo.pos.value != null) {
+                        if (zoom != 1f) { z = nz; return@detectTransformGestures }
+                        if (pan == Offset.Zero) return@detectTransformGestures
+                        follow = false
+                    }
                     val wx = cx + (centroid.x - size.width / 2) / z
                     val wy = cy + (centroid.y - size.height / 2) / z
-                    if (pan.getDistance() > 2f) follow = false
                     cx = wx - (centroid.x - size.width / 2) / nz - pan.x / nz
                     cy = wy - (centroid.y - size.height / 2) / nz - pan.y / nz
                     z = nz

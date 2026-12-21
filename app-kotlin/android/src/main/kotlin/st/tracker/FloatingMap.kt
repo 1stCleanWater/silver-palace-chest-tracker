@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Point
 import android.graphics.drawable.GradientDrawable
 import android.util.LruCache
 import android.util.TypedValue
@@ -31,7 +32,7 @@ import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sin
 
-/** 게임 위에 떠 있는 작은 지도 창. 위쪽 막대를 끌어서 옮기고, 지도를 두 손가락으로 확대/축소 */
+/** 게임 위에 떠 있는 작은 지도 창. 위쪽 막대나 지도를 한 손가락으로 끌어서 옮기고, 지도를 두 손가락으로 확대/축소 */
 @SuppressLint("ClickableViewAccessibility", "SetTextI18n")
 class FloatingMap(private val svc: TrackerService) {
     private val ctx: Context = svc
@@ -51,8 +52,34 @@ class FloatingMap(private val svc: TrackerService) {
         PixelFormat.TRANSLUCENT,
     ).apply {
         gravity = Gravity.TOP or Gravity.START
-        x = prefs.getInt("x", -1).takeIf { it >= 0 } ?: (ctx.resources.displayMetrics.widthPixels - dp(220f).toInt())
+        // 처음 위치는 show() 에서 지금 화면(가로/세로) 크기를 보고 정함
+        x = prefs.getInt("x", -1)
         y = prefs.getInt("y", dp(8f).toInt())
+    }
+
+    /** 지금 화면 크기 (돌린 방향 그대로). 서비스의 displayMetrics 는 세로 기준으로 남을 때가 있어 쓰지 않음 */
+    @Suppress("DEPRECATION")
+    private fun screenSize(): Pair<Int, Int> {
+        val pt = Point()
+        val d = root.display ?: wm.defaultDisplay
+        d.getRealSize(pt)
+        return pt.x to pt.y
+    }
+
+    private var lastScreen = 0 to 0
+
+    /** 창이 화면 밖으로 나가지 않게. 화면이 돌아가 크기가 바뀌어도 맞춰 줌 */
+    private fun clampToScreen(update: Boolean) {
+        val (sw, sh) = screenSize()
+        lastScreen = sw to sh
+        val w = root.width.takeIf { it > 0 } ?: (dp(sizes[sizeIdx]) + dp(8f)).toInt()
+        val h = root.height.takeIf { it > 0 } ?: (dp(sizes[sizeIdx]) + dp(48f)).toInt()
+        val nx = params.x.coerceIn(0, (sw - w).coerceAtLeast(0))
+        val ny = params.y.coerceIn(0, (sh - h).coerceAtLeast(0))
+        if (nx != params.x || ny != params.y) {
+            params.x = nx; params.y = ny
+            if (update) runCatching { wm.updateViewLayout(root, params) }
+        }
     }
 
     private val root = LinearLayout(ctx).apply {
@@ -66,6 +93,27 @@ class FloatingMap(private val svc: TrackerService) {
     private val runBtn = btn("■") { toggleRunning() }
     private val map = MapView(ctx)
     private val mapBox = FrameLayout(ctx)
+
+    /** 손가락 따라 창 옮기기 (막대와 지도가 같이 씀) */
+    private inner class Mover {
+        private var sx = 0f; private var sy = 0f; private var px = 0; private var py = 0
+        var moved = false; private set
+        fun down(e: MotionEvent) { sx = e.rawX; sy = e.rawY; px = params.x; py = params.y; moved = false }
+        fun move(e: MotionEvent) {
+            if (!moved && hypot(e.rawX - sx, e.rawY - sy) > dp(6f)) moved = true
+            if (moved) {
+                params.x = (px + e.rawX - sx).toInt(); params.y = (py + e.rawY - sy).toInt()
+                clampToScreen(false)
+                wm.updateViewLayout(root, params)
+            }
+        }
+        /** 옮겼으면 true (위치 저장) */
+        fun up(): Boolean {
+            if (moved) prefs.edit().putInt("x", params.x).putInt("y", params.y).apply()
+            return moved.also { moved = false }
+        }
+    }
+    private val mover = Mover()
 
     private fun btn(t: String, onClick: () -> Unit) = TextView(ctx).apply {
         text = t; textSize = 14f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
@@ -86,21 +134,16 @@ class FloatingMap(private val svc: TrackerService) {
             gap(btn("⤢") { sizeIdx = (sizeIdx + 1) % sizes.size; prefs.edit().putInt("size", sizeIdx).apply(); applySize() })
             gap(btn("–") { setCollapsed(true) })
         }
-        // 위쪽 막대를 끌어서 창 옮기기, 접힌 상태에서는 눌러서 펼치기
-        var sx = 0f; var sy = 0f; var px = 0; var py = 0; var moved = false
+        // 위쪽 막대를 끌어서 창 옮기기, 접힌 상태에서는 눌러서 펼치기.
+        // 누르는 순간(ACTION_DOWN)에 true 를 돌려줘야 끄는 동작(MOVE)이 계속 들어옴 (false 면 창이 안 움직였음)
         val drag = View.OnTouchListener { _, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; px = params.x; py = params.y; moved = false }
-                MotionEvent.ACTION_MOVE -> {
-                    if (hypot(e.rawX - sx, e.rawY - sy) > dp(6f)) moved = true
-                    if (moved) { params.x = (px + e.rawX - sx).toInt(); params.y = (py + e.rawY - sy).toInt(); wm.updateViewLayout(root, params) }
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (moved) prefs.edit().putInt("x", params.x).putInt("y", params.y).apply()
-                    else if (collapsed) setCollapsed(false)
-                }
+                MotionEvent.ACTION_DOWN -> mover.down(e)
+                MotionEvent.ACTION_MOVE -> mover.move(e)
+                MotionEvent.ACTION_UP -> { if (!mover.up() && collapsed) setCollapsed(false) }
+                MotionEvent.ACTION_CANCEL -> mover.up()
             }
-            false
+            true
         }
         bar.setOnTouchListener(drag); count.setOnTouchListener(drag); statusDot.setOnTouchListener(drag)
         root.addView(bar)
@@ -148,6 +191,7 @@ class FloatingMap(private val svc: TrackerService) {
     }
 
     fun onPosition(p: Position?) {
+        if (screenSize() != lastScreen) clampToScreen(true)   // 화면이 돌아갔으면 창을 화면 안으로
         val v = Repo.version.value
         if (v != lastVersion) { lastVersion = v; refreshCount() }
         if (p != null) map.me = p
@@ -158,7 +202,10 @@ class FloatingMap(private val svc: TrackerService) {
 
     fun show() {
         Repo.core?.onToast = { s -> root.post { toast(s) } }
+        if (params.x < 0) params.x = screenSize().first - dp(sizes[sizeIdx] + 16f).toInt()   // 처음엔 오른쪽 위
+        clampToScreen(false)
         wm.addView(root, params)
+        root.post { clampToScreen(true) }
     }
 
     fun hide() { runCatching { wm.removeView(root) } }
@@ -189,8 +236,21 @@ class FloatingMap(private val svc: TrackerService) {
             override fun onSingleTapUp(e: MotionEvent): Boolean { tap(e.x, e.y); return true }
         })
 
+        private var scaling = false
+
         override fun onTouchEvent(e: MotionEvent): Boolean {
-            scaleDet.onTouchEvent(e); tapDet.onTouchEvent(e); return true
+            scaleDet.onTouchEvent(e)
+            if (e.pointerCount > 1 || scaleDet.isInProgress) scaling = true
+            // 한 손가락으로 끌면 창이 따라 움직임, 두 손가락은 확대/축소
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { scaling = false; mover.down(e) }
+                MotionEvent.ACTION_MOVE -> if (!scaling) mover.move(e)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val moved = mover.up()
+                    if (moved || scaling) return true   // 옮기거나 확대한 뒤 손을 뗀 건 '누르기'가 아님
+                }
+            }
+            tapDet.onTouchEvent(e); return true
         }
 
         fun flash(m: Marker) { flashId = m.id; flashUntil = System.currentTimeMillis() + 1200; invalidate() }

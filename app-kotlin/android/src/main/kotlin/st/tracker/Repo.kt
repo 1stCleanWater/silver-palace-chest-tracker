@@ -46,19 +46,33 @@ object Repo {
     val tilesDir get() = File(dir, "tiles")
     val stateFile get() = File(dir, "state.json")
 
+    /** 준비가 실패해서 '다시 시도' 버튼을 보여 줄 때 true */
+    val failed = MutableStateFlow(false)
+
+    @Synchronized
     fun init(ctx: Context) {
         if (started) return
         started = true
+        failed.value = false
         dir = ctx.filesDir
+        val app = ctx.applicationContext
         thread(name = "prepare") {
-            try { prepare(ctx) } catch (e: Throwable) {
-                status.value = "준비 실패: ${e.message}. 인터넷 연결을 확인하고 앱을 다시 켜 주세요"
-                started = false
+            try { prepare(app) } catch (e: Throwable) {
+                status.value = "준비 실패: ${e.message}. 인터넷 연결을 확인하고 '다시 시도'를 눌러 주세요 (받은 부분은 남아 있어요)"
+                log("준비 실패: $e")
+                synchronized(this) { started = false }
+                failed.value = true
             }
         }
     }
 
-    private fun fetch(url: String): ByteArray {
+    /** '다시 시도' 버튼: 이미 받은 조각은 건너뛰고 남은 것만 받음 */
+    fun retry(ctx: Context) {
+        status.value = "다시 시도하는 중"
+        init(ctx)
+    }
+
+    private fun fetchOnce(url: String): ByteArray {
         val c = URL(url).openConnection() as HttpURLConnection
         c.setRequestProperty("User-Agent", GameData.UA)
         c.connectTimeout = 20_000; c.readTimeout = 30_000
@@ -66,6 +80,16 @@ object Repo {
             if (c.responseCode != 200) error("HTTP ${c.responseCode}")
             return c.inputStream.use { it.readBytes() }
         } finally { c.disconnect() }
+    }
+
+    /** 연결이 중간에 끊겨도(Software caused connection abort 등) 몇 번 더 받아 봄 */
+    private fun fetch(url: String): ByteArray {
+        var last: Throwable? = null
+        for (attempt in 0 until 4) {
+            if (attempt > 0) Thread.sleep(1500L * attempt)
+            try { return fetchOnce(url) } catch (e: java.io.IOException) { last = e } catch (e: IllegalStateException) { last = e }
+        }
+        throw last ?: IllegalStateException("받기 실패")
     }
 
     private fun prepare(ctx: Context) {
@@ -82,7 +106,10 @@ object Repo {
             status.value = "지도 받는 중 ${i + 1}/${todo.size}"
             progress.value = (i + 1f) / todo.size
             f.parentFile?.mkdirs()
-            f.writeBytes(fetch(url))
+            // 다 받은 다음에 이름을 바꿔서, 쓰다 만 파일이 남지 않게
+            val tmp = File(f.path + ".part")
+            tmp.writeBytes(fetch(url))
+            if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
         }
         // 2) 위치 인식용 특징점 (처음 한 번 1~3분)
         val featFile = File(dir, "features.bin")
