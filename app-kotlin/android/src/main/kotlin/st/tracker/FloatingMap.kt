@@ -305,27 +305,16 @@ class FloatingMap(private val svc: TrackerService) {
             // 표시들 (크기는 확대와 상관없이 같게)
             val found = core.found
             val now = System.currentTimeMillis()
-            val rad = dp(4.5f)
+            val rad = dp(6.5f)
             for (m in core.markers) {
                 if (m.key !in core.settings.showKinds) continue
-                val kd = GameData.kindOf(m)
                 val isFound = m.id in found
                 val flashing = m.id == flashId && now < flashUntil
                 if (isFound && core.settings.hideFound && !flashing) continue
                 if (kotlin.math.abs(m.x - p.x) > r || kotlin.math.abs(m.y - p.y) > r) continue
                 val s = toScreen(p, z, m.x, m.y)
-                paint.color = when {
-                    flashing -> Color.rgb(90, 220, 120)
-                    m.s == "safe" -> Color.rgb(224, 112, 63)
-                    else -> (kd?.color ?: 0xFFFFFFFF).toInt()
-                }
-                paint.alpha = if (isFound && !flashing) 90 else 255
-                if (m.s == "safe" || kd?.square == true) {
-                    canvas.drawRect(s[0] - rad, s[1] - rad, s[0] + rad, s[1] + rad, paint)
-                    canvas.drawRect(s[0] - rad, s[1] - rad, s[0] + rad, s[1] + rad, stroke)
-                } else {
-                    canvas.drawCircle(s[0], s[1], rad, paint); canvas.drawCircle(s[0], s[1], rad, stroke)
-                }
+                MarkerDraw.draw(canvas, s[0], s[1], m, if (isFound && !flashing) 90 else 255, rad,
+                    resources.displayMetrics.density, flashing)
             }
             paint.alpha = 255
             if (now < flashUntil) postInvalidateDelayed(100)

@@ -130,6 +130,7 @@ private fun Toast() {
 @Composable
 private fun Settings(onSize: (Int) -> Unit, onOpacity: (Float) -> Unit) {
     val core = AppState.core ?: return
+    val swatch = MarkerPainter(androidx.compose.ui.text.rememberTextMeasurer(cacheSize = 64))
     val v = AppState.version
     val s = core.settings
     Column(Modifier.fillMaxSize().background(Color(0xF016181E)).verticalScroll(rememberScrollState()).padding(12.dp),
@@ -155,8 +156,8 @@ private fun Settings(onSize: (Int) -> Unit, onOpacity: (Float) -> Unit) {
                         s.showKinds = if (on) (s.showKinds + kd.key).distinct() else s.showKinds - kd.key
                         core.save(); AppState.version++
                     })
-                    Canvas(Modifier.width(10.dp).height(10.dp)) {
-                        if (kd.square) drawRect(Color(kd.color)) else drawCircle(Color(kd.color))
+                    Canvas(Modifier.width(20.dp).height(20.dp)) {
+                        drawKind(swatch, center, Color(kd.color), kd.shape, 8f, kd.glyph, kd.glyphDark)
                     }
                     Text("  ${kd.name}", color = Color.LightGray, fontSize = 12.sp)
                     Text(if (done >= 0) "  $done/$cnt" else "  $cnt", color = Color.Gray, fontSize = 11.sp)

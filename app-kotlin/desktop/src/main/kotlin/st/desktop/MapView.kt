@@ -31,8 +31,18 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.sp
 import st.core.GameData
 import st.core.Marker
+import st.core.Shape
 import st.core.idsInRect
 import kotlin.math.abs
 import kotlin.math.cos
@@ -49,6 +59,64 @@ class MapViewState {
     var miniMul by mutableFloatStateOf(1f)
     var sel by mutableStateOf<Pair<Offset, Offset>?>(null)
     var flashId by mutableStateOf(-1L)
+    var hover by mutableStateOf<Offset?>(null)   // 마우스 위치 (점 이름 보여 주기)
+}
+
+/** 점 그리기: 그룹마다 모양, 안에 종류 글자 한 자 */
+class MarkerPainter(private val tm: TextMeasurer) {
+    private val cache = HashMap<String, TextLayoutResult>()
+    fun glyph(g: String, dark: Boolean, px: Float): TextLayoutResult = cache.getOrPut("$g|$dark|${px.toInt()}") {
+        tm.measure(g, TextStyle(color = if (dark) Color(0xFF111111) else Color.White, fontSize = (px * 0.75f).sp,
+            fontWeight = FontWeight.Bold, lineHeight = (px * 0.75f).sp))
+    }
+    private val labels = HashMap<String, TextLayoutResult>()
+    fun label(s: String): TextLayoutResult = labels.getOrPut(s) {
+        tm.measure(s, TextStyle(color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold))
+    }
+}
+
+fun DrawScope.drawKind(p: MarkerPainter, o: Offset, col: Color, shape: Shape, r: Float, glyph: String, dark: Boolean) {
+    val edge = Color(0xEE101010)
+    when (shape) {
+        Shape.CIRCLE -> { drawCircle(col, r, o); drawCircle(edge, r, o, style = Stroke(1.5f)) }
+        Shape.SQUARE -> {
+            drawRect(col, Offset(o.x - r, o.y - r), Size(2 * r, 2 * r))
+            drawRect(edge, Offset(o.x - r, o.y - r), Size(2 * r, 2 * r), style = Stroke(1.5f))
+        }
+        Shape.ROUND -> {
+            val cr = CornerRadius(r * 0.45f)
+            drawRoundRect(col, Offset(o.x - r, o.y - r), Size(2 * r, 2 * r), cr)
+            drawRoundRect(edge, Offset(o.x - r, o.y - r), Size(2 * r, 2 * r), cr, style = Stroke(1.5f))
+        }
+        Shape.DIAMOND, Shape.TRIANGLE -> {
+            val k = if (shape == Shape.DIAMOND) 1.3f else 1.35f
+            val path = Path().apply {
+                if (shape == Shape.DIAMOND) {
+                    moveTo(o.x, o.y - r * k); lineTo(o.x + r * k, o.y); lineTo(o.x, o.y + r * k); lineTo(o.x - r * k, o.y)
+                } else {
+                    moveTo(o.x, o.y - r * k); lineTo(o.x + r * k, o.y + r * 0.85f); lineTo(o.x - r * k, o.y + r * 0.85f)
+                }
+                close()
+            }
+            drawPath(path, col); drawPath(path, edge, style = Stroke(1.5f))
+        }
+    }
+    if (glyph.isNotEmpty() && r >= 6f) {
+        val t = p.glyph(glyph, dark, r * 1.5f)
+        val dy = if (shape == Shape.TRIANGLE) r * 0.2f else 0f
+        drawText(t, alpha = col.alpha, topLeft = Offset(o.x - t.size.width / 2f, o.y + dy - t.size.height / 2f))
+    }
+}
+
+/** 마우스 아래 점 이름 */
+fun DrawScope.drawLabel(p: MarkerPainter, o: Offset, s: String) {
+    val t = p.label(s)
+    val w = t.size.width + 10f; val h = t.size.height + 4f
+    var x = o.x + 10f; var y = o.y - h - 6f
+    if (x + w > size.width) x = o.x - 10f - w
+    if (y < 0) y = o.y + 10f
+    drawRoundRect(Color(0xEE16181E), Offset(x, y), Size(w, h), CornerRadius(4f))
+    drawText(t, topLeft = Offset(x + 5f, y + 2f))
 }
 
 
@@ -70,6 +138,7 @@ fun MapView(st: MapViewState) {
     val v = AppState.version
     val pos = AppState.pos
     val tiles = remember(AppState.tiles) { AppState.tiles.mapValues { it.value.toComposeImageBitmap() } }
+    val painter = MarkerPainter(rememberTextMeasurer(cacheSize = 64))
     LaunchedEffect(st.flashId) { if (st.flashId >= 0) { kotlinx.coroutines.delay(1200); st.flashId = -1 } }
 
     fun tf(size: Size): Tf {
@@ -96,7 +165,9 @@ fun MapView(st: MapViewState) {
                         val t = tf(sz); val (wx, wy) = t.toWorld(Offset(sz.width / 2, sz.height / 2))
                         startC = wx.toFloat() to wy.toFloat()
                     }
+                    PointerEventType.Exit -> st.hover = null
                     PointerEventType.Move -> {
+                        st.hover = if (down == null) ch.position else null
                         val d = down ?: continue
                         if (!moved && (ch.position - d).getDistance() > 4) moved = true
                         if (!moved) continue
@@ -172,7 +243,9 @@ fun MapView(st: MapViewState) {
         // 표시들
         v.hashCode()
         val fnd = c.found
-        val r = 4.5f
+        val r = if (t.z >= 0.09) 7.5f else 4.5f   // 많이 축소하면 글자 없이 작게
+        var hov: Pair<Marker, Offset>? = null; var hovD = 12f
+        val hp = st.hover
         val half = hypot(size.width, size.height) / 2 / t.z
         for (m in c.markers) {
             if (m.key !in c.settings.showKinds) continue
@@ -184,8 +257,11 @@ fun MapView(st: MapViewState) {
             val o = t.toScreen(m.x, m.y)
             val col = when { flashing -> Color(0xFF5ADC78); m.s == "safe" -> Color(0xFFE0703F); else -> Color(kd?.color ?: 0xFFFFFFFF) }
                 .copy(alpha = if (isFound && !flashing) 0.35f else 1f)
-            drawMarker(o, col, m.s == "safe" || kd?.square == true, r * if (t.z > 0.5) 1.2f else 1f)
+            drawKind(painter, o, col, kd?.shape ?: Shape.CIRCLE, r * if (t.z > 0.5) 1.2f else 1f,
+                GameData.glyphOf(m), m.s != "safe" && kd?.glyphDark == true)
+            if (hp != null) { val dd = (o - hp).getDistance(); if (dd < hovD) { hovD = dd; hov = m to o } }
         }
+        hov?.let { (m, o) -> drawLabel(painter, o, GameData.nameOf(m) + (m.nm?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "") + if (m.id in fnd) " (체크됨)" else "") }
         // 나
         if (p != null) {
             val o = t.toScreen(p.x, p.y)
@@ -231,6 +307,7 @@ fun BigMapOverlay() {
             if (on) { Win.makeNoActivate(window); Win.place(window, mon) }
         }
         val dots = AppState.dots
+        val painter = MarkerPainter(rememberTextMeasurer(cacheSize = 64))
         Canvas(Modifier.fillMaxSize().pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) {
@@ -248,7 +325,7 @@ fun BigMapOverlay() {
         }) {
             for (d in dots) {
                 val col = Color(d.color.toInt())
-                drawMarker(Offset(d.x, d.y), col, d.square, 8f)
+                drawKind(painter, Offset(d.x, d.y), col, d.shape, 9f, d.glyph, d.dark)
             }
         }
     }

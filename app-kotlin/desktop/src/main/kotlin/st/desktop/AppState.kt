@@ -43,7 +43,7 @@ data class DesktopPrefs(
 )
 
 /** 큰 지도 위에 그릴 점 하나 (모니터 기준 픽셀) */
-data class Dot(val id: Long, val x: Float, val y: Float, val color: Long, val square: Boolean)
+data class Dot(val id: Long, val x: Float, val y: Float, val color: Long, val shape: st.core.Shape, val glyph: String, val dark: Boolean)
 
 object AppState {
     val dir = File(System.getProperty("user.home"), "SilverTracker")
@@ -266,7 +266,8 @@ object AppState {
             if (uv[0] < 0 || uv[1] < 0 || uv[0] >= mon.w || uv[1] >= mon.h) null
             else {
                 val kd = GameData.kindOf(m)
-                Dot(m.id, uv[0].toFloat(), uv[1].toFloat(), if (m.s == "safe") 0xFFE0703F else (kd?.color ?: 0xFFFFFFFF), m.s == "safe" || kd?.square == true)
+                Dot(m.id, uv[0].toFloat(), uv[1].toFloat(), if (m.s == "safe") 0xFFE0703F else (kd?.color ?: 0xFFFFFFFF), kd?.shape ?: st.core.Shape.CIRCLE,
+                    GameData.glyphOf(m), m.s != "safe" && kd?.glyphDark == true)
             }
         }
     }

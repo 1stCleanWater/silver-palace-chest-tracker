@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -126,7 +127,8 @@ fun AppMap() {
             }
             ver.hashCode()
             val fnd = c.found
-            val r = 5f * density
+            val r = (if (z >= 0.09f) 7.5f else 4.5f) * density   // 많이 축소하면 글자 없이 작게
+            val nc = drawContext.canvas.nativeCanvas
             val halfW = size.width / 2 / z; val halfH = size.height / 2 / z
             for (m in c.markers) {
                 if (m.key !in c.settings.showKinds) continue
@@ -134,16 +136,8 @@ fun AppMap() {
                 val flashing = m.id == flashId
                 if (isFound && c.settings.hideFound && !flashing) continue
                 if (abs(m.x - cx) > halfW + 20 || abs(m.y - cy) > halfH + 20) continue
-                val kd = GameData.kindOf(m)
                 val o = Offset(size.width / 2 + ((m.x - cx) * z).toFloat(), size.height / 2 + ((m.y - cy) * z).toFloat())
-                val col = when { flashing -> Color(0xFF5ADC78); m.s == "safe" -> Color(0xFFE0703F); else -> Color(kd?.color ?: 0xFFFFFFFF) }
-                    .copy(alpha = if (isFound && !flashing) 0.35f else 1f)
-                if (m.s == "safe" || kd?.square == true) {
-                    drawRect(col, Offset(o.x - r, o.y - r), Size(2 * r, 2 * r))
-                    drawRect(Color(0xDD101010), Offset(o.x - r, o.y - r), Size(2 * r, 2 * r), style = Stroke(1.5f * density))
-                } else {
-                    drawCircle(col, r, o); drawCircle(Color(0xDD101010), r, o, style = Stroke(1.5f * density))
-                }
+                MarkerDraw.draw(nc, o.x, o.y, m, if (isFound && !flashing) 90 else 255, r, density, flashing)
             }
             if (p != null) {
                 val o = Offset(size.width / 2 + ((p.x - cx) * z).toFloat(), size.height / 2 + ((p.y - cy) * z).toFloat())
@@ -212,8 +206,9 @@ fun KindSettings() {
                         s.showKinds = if (on) (s.showKinds + kd.key).distinct() else s.showKinds - kd.key
                         changed()
                     })
-                    Canvas(Modifier.width(12.dp).height(12.dp)) {
-                        if (kd.square) drawRect(Color(kd.color)) else drawCircle(Color(kd.color))
+                    Canvas(Modifier.width(24.dp).height(24.dp)) {
+                        MarkerDraw.draw(drawContext.canvas.nativeCanvas, size.width / 2, size.height / 2, kd.color.toInt(), 255,
+                            kd.shape, 8f * density, kd.glyph, kd.glyphDark, density)
                     }
                     Text("  ${kd.name}", fontSize = 14.sp)
                     Text(if (done >= 0) "  $done/$cnt" else "  $cnt", color = Color.Gray, fontSize = 12.sp)

@@ -18,8 +18,22 @@ data class Marker(
 }
 
 /** 지도 표시 종류. color = ARGB, square = 네모 모양, checkable = 체크 가능한 것(이동 장소는 아님) */
+/** 지도 점 모양. 그룹마다 모양을 달리해서 색만으로 헷갈리지 않게 */
+enum class Shape { CIRCLE, DIAMOND, TRIANGLE, ROUND, SQUARE }
+
 data class Kind(val key: String, val name: String, val group: String, val color: Long,
-                val square: Boolean = false, val checkable: Boolean = true)
+                val square: Boolean = false, val checkable: Boolean = true, val glyph: String = "") {
+    /** 그룹별 모양: 보물·수집 동그라미, 전투 마름모, 적 세모, 탐사 둥근 네모, 이동 네모 */
+    val shape: Shape get() = when (group) {
+        "전투" -> Shape.DIAMOND; "적" -> Shape.TRIANGLE; "탐사" -> Shape.ROUND; "이동" -> Shape.SQUARE
+        else -> if (square) Shape.SQUARE else Shape.CIRCLE
+    }
+    /** 점 안 글자 색 (밝은 바탕이면 검정) */
+    val glyphDark: Boolean get() {
+        val r = (color shr 16) and 0xFF; val g = (color shr 8) and 0xFF; val b = color and 0xFF
+        return 0.299 * r + 0.587 * g + 0.114 * b > 170
+    }
+}
 
 /** 설정. PC판 state.json 의 settings 와 같은 이름을 쓴다 */
 @Serializable
@@ -83,43 +97,45 @@ object GameData {
     fun parseMarkers(loot: String, move: String): List<Marker> = parseMarkers(mapOf("loot" to loot, "move" to move))
 
     val KINDS = listOf(
-        Kind("chest", "보물상자", "보물·수집", 0xFFE8B54A),
-        Kind("lost-package", "분실 소포", "보물·수집", 0xFFC98A5A),
-        Kind("collectible", "수집품", "보물·수집", 0xFFB67EE8),
-        Kind("document", "문서", "보물·수집", 0xFF5CC6D8),
-        Kind("crate", "필드 상자(온스)", "보물·수집", 0xFF8F949E),
-        Kind("fight:adversary", "강적과 대결하기", "전투", 0xFFE5484D),
-        Kind("fight:clearance", "위험 구역 정리", "전투", 0xFFE07A5F),
-        Kind("fight:hostages", "인질 구출", "전투", 0xFFF2A65A),
-        Kind("fight:patrol", "위기 해결", "전투", 0xFFD9822B),
-        Kind("fight:response", "특무 대책", "전투", 0xFFC2410C),
-        Kind("fight:zone", "전투 구역", "전투", 0xFFB45309),
-        Kind("fight", "기타 전투", "전투", 0xFFA16207),
-        Kind("boss", "침식의 파도", "적", 0xFF9F1239, square = true),
-        Kind("enemy-area:werewolves", "늑대인간 출몰 구역", "적", 0xFF7C3AED),
-        Kind("enemy-area:wax", "밀랍 괴물 출몰 구역", "적", 0xFFA855F7),
-        Kind("enemy-area:witch", "마녀 출몰 구역", "적", 0xFFC026D3),
-        Kind("puzzle", "미니 퀴즈", "탐사", 0xFF22C55E),
-        Kind("task:voltacell", "폭주한 전류세포 포획", "탐사", 0xFF84CC16),
-        Kind("task:feline", "가출한 고양이", "탐사", 0xFF65A30D),
-        Kind("task:nightmare", "악몽 군체", "탐사", 0xFF4D7C0F),
-        Kind("task:equestrian", "승마", "탐사", 0xFFA3E635),
-        Kind("quest:main", "의뢰(메인)", "탐사", 0xFFFACC15),
-        Kind("quest:side", "의뢰(서브)", "탐사", 0xFFFDE68A),
-        Kind("quest:step", "의뢰 단계", "탐사", 0xFFD6D3D1),
-        Kind("gossip", "항간의 소문", "탐사", 0xFFF9A8D4),
-        Kind("mailbox", "우체통", "탐사", 0xFFF472B6),
-        Kind("duct", "통풍구", "탐사", 0xFF94A3B8),
-        Kind("teleporter", "텔레포터", "이동", 0xFF2F78FF, square = true, checkable = false),
-        Kind("dungeon", "던전", "이동", 0xFF1D4ED8, square = true, checkable = false),
-        Kind("landmark", "랜드마크", "이동", 0xFF60A5FA, square = true, checkable = false),
-        Kind("sewer-entry", "하수도 출입구", "이동", 0xFF0EA5E9, square = true, checkable = false),
-        Kind("place", "장소", "이동", 0xFF38BDF8, square = true, checkable = false),
+        Kind("chest", "보물상자", "보물·수집", 0xFFE8B54A, glyph = "상"),
+        Kind("lost-package", "분실 소포", "보물·수집", 0xFFC98A5A, glyph = "포"),
+        Kind("collectible", "수집품", "보물·수집", 0xFFB67EE8, glyph = "수"),
+        Kind("document", "문서", "보물·수집", 0xFF5CC6D8, glyph = "문"),
+        Kind("crate", "필드 상자(온스)", "보물·수집", 0xFF8F949E, glyph = "온"),
+        Kind("fight:adversary", "강적과 대결하기", "전투", 0xFFE5484D, glyph = "강"),
+        Kind("fight:clearance", "위험 구역 정리", "전투", 0xFFE07A5F, glyph = "위"),
+        Kind("fight:hostages", "인질 구출", "전투", 0xFFF2A65A, glyph = "인"),
+        Kind("fight:patrol", "위기 해결", "전투", 0xFFD9822B, glyph = "기"),
+        Kind("fight:response", "특무 대책", "전투", 0xFFC2410C, glyph = "특"),
+        Kind("fight:zone", "전투 구역", "전투", 0xFFB45309, glyph = "전"),
+        Kind("fight", "기타 전투", "전투", 0xFFA16207, glyph = "투"),
+        Kind("boss", "침식의 파도", "적", 0xFF9F1239, square = true, glyph = "파"),
+        Kind("enemy-area:werewolves", "늑대인간 출몰 구역", "적", 0xFF7C3AED, glyph = "늑"),
+        Kind("enemy-area:wax", "밀랍 괴물 출몰 구역", "적", 0xFFA855F7, glyph = "밀"),
+        Kind("enemy-area:witch", "마녀 출몰 구역", "적", 0xFFC026D3, glyph = "마"),
+        Kind("puzzle", "미니 퀴즈", "탐사", 0xFF22C55E, glyph = "퀴"),
+        Kind("task:voltacell", "폭주한 전류세포 포획", "탐사", 0xFF84CC16, glyph = "세"),
+        Kind("task:feline", "가출한 고양이", "탐사", 0xFF65A30D, glyph = "고"),
+        Kind("task:nightmare", "악몽 군체", "탐사", 0xFF4D7C0F, glyph = "악"),
+        Kind("task:equestrian", "승마", "탐사", 0xFFA3E635, glyph = "승"),
+        Kind("quest:main", "의뢰(메인)", "탐사", 0xFFFACC15, glyph = "메"),
+        Kind("quest:side", "의뢰(서브)", "탐사", 0xFFFDE68A, glyph = "서"),
+        Kind("quest:step", "의뢰 단계", "탐사", 0xFFD6D3D1, glyph = "단"),
+        Kind("gossip", "항간의 소문", "탐사", 0xFFF9A8D4, glyph = "말"),
+        Kind("mailbox", "우체통", "탐사", 0xFFF472B6, glyph = "우"),
+        Kind("duct", "통풍구", "탐사", 0xFF94A3B8, glyph = "통"),
+        Kind("teleporter", "텔레포터", "이동", 0xFF2F78FF, square = true, checkable = false, glyph = "텔"),
+        Kind("dungeon", "던전", "이동", 0xFF1D4ED8, square = true, checkable = false, glyph = "던"),
+        Kind("landmark", "랜드마크", "이동", 0xFF60A5FA, square = true, checkable = false, glyph = "랜"),
+        Kind("sewer-entry", "하수도 출입구", "이동", 0xFF0EA5E9, square = true, checkable = false, glyph = "하"),
+        Kind("place", "장소", "이동", 0xFF38BDF8, square = true, checkable = false, glyph = "장"),
     )
     val KIND_BY_KEY = KINDS.associateBy { it.key }
     val KIND_NAMES = KINDS.associate { it.key to it.name }
     fun kindOf(m: Marker) = KIND_BY_KEY[m.key]
-    fun nameOf(m: Marker) = KIND_NAMES[m.key] ?: m.k
+    fun nameOf(m: Marker) = if (m.s == "safe") "도전자의 금고" else KIND_NAMES[m.key] ?: m.k
+    /** 점 안 글자. 금고는 따로 */
+    fun glyphOf(m: Marker) = if (m.s == "safe") "금" else KIND_BY_KEY[m.key]?.glyph ?: ""
 }
 
 /** 범위 안의 체크 안 된 표시들 (PC판 area.py 와 같은 기준) */
