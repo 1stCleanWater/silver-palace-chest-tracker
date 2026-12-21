@@ -146,3 +146,25 @@ class GoldAreaTest {
         assertTrue(hypot(a[0] - 86, a[1] - 105) < 15 && a[2] in 28.0..50.0)
     }
 }
+
+class PuzzleIconTest {
+    init { nu.pattern.OpenCV.loadLocally() }
+    private fun mini(f: File): Mat? {
+        val img = Imgcodecs.imread(f.path).takeIf { !it.empty() } ?: return null
+        val sx = img.cols() / 1920.0
+        val cx = (180 * sx).toInt(); val cy = (135 * sx).toInt(); val r = (88 * sx).toInt()
+        return img.submat(Rect(cx - r, cy - r, 2 * r, 2 * r))
+    }
+    @Test fun blueDiamondPresentVsSolved() {
+        val dir = File(System.getProperty("java.io.tmpdir"), "claude/a7fdd9a27c81c123/fa8bafb0-cb2b-406b-87eb-7c0b39348a24/images")
+        val icons = MinimapIcons()
+        // 7.webp: 안 푼 퀴즈 두 개(미니맵 px), 8.webp: 푼 자리
+        val m7 = mini(File(dir, "7.webp")) ?: return
+        val m8 = mini(File(dir, "8.webp")) ?: return
+        val a = icons.present(m7, 69.0, 94.0, 10, "puzzle")!!
+        val b = icons.present(m7, 93.0, 156.0, 10, "puzzle")!!
+        val c = icons.present(m8, 64.0, 93.0, 10, "puzzle")!!
+        println("퀴즈 점수 있음 $a $b, 푼 자리 $c")
+        assertTrue(a > 0.85 && b > 0.85 && c < 0.2)
+    }
+}

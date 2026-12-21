@@ -238,8 +238,32 @@ class MinimapIcons {
     private class Raw(val img: Mat, val mask: Mat, val ratio: Double)
     private val raw = HashMap<String, MutableList<Raw>>()
 
+    /**
+     * 색으로 찾는 아이콘: 미니 퀴즈는 파란 마름모(안 그림은 ?·전구 등 여러 가지)라 모양 대신 파란 칸 비율로 봄.
+     * 실제 캡처 13장에서: 퀴즈 아이콘 있는 자리 0.30~0.49, 푼 자리 0.0
+     */
+    private class ColorIcon(val hLo: Double, val hHi: Double, val sMin: Double, val vMin: Double, val full: Double)
+    private val colorIcons = mapOf("puzzle" to ColorIcon(100.0, 122.0, 90.0, 90.0, 0.30))
+
     val hasAny get() = builtin.isNotEmpty() || raw.isNotEmpty()
-    fun knows(kind: String) = builtin.containsKey(kind) || raw.containsKey(kind)
+    fun knows(kind: String) = builtin.containsKey(kind) || raw.containsKey(kind) || colorIcons.containsKey(kind)
+
+    /** 아이콘 크기 칸 안의 그 색 비율(가장 높은 곳)을 0~1 점수로. full 비율이면 0.9 */
+    private fun colorScore(mini: Mat, u: Double, v: Double, slack: Int, c: ColorIcon): Double {
+        val H = mini.rows(); val W = mini.cols()
+        val side = max(6, (min(H, W) * 0.085).roundToInt())
+        val half = side / 2 + slack
+        val x0 = max(0, (u - half).toInt()); val y0 = max(0, (v - half).toInt())
+        val x1 = min(W, (u + half).toInt() + 1); val y1 = min(H, (v + half).toInt() + 1)
+        if (x1 - x0 < side || y1 - y0 < side) return 0.0
+        val hsv = Mat(); Imgproc.cvtColor(mini.submat(y0, y1, x0, x1), hsv, Imgproc.COLOR_BGR2HSV)
+        val m = Mat(); Core.inRange(hsv, Scalar(c.hLo, c.sMin, c.vMin), Scalar(c.hHi, 255.0, 255.0), m)
+        val f = Mat(); m.convertTo(f, CvType.CV_32F, 1.0 / 255)
+        Imgproc.boxFilter(f, f, -1, Size(side.toDouble(), side.toDouble()))
+        val mx = Core.minMaxLoc(f).maxVal
+        listOf(hsv, m, f).forEach { it.release() }
+        return min(1.0, mx / c.full * 0.9)
+    }
 
     /** Raider King 지도 핀(64x64, BGR) → 테두리 안쪽만 */
     fun addBuiltin(kind: String, pinBgr: Mat) {
@@ -273,6 +297,7 @@ class MinimapIcons {
     /** 미니맵 픽셀 (u, v) 근처(±slack)에서 아이콘 일치도(0~1). 아이콘을 모르는 종류면 null */
     fun present(mini: Mat, u: Double, v: Double, slack: Int, kind: String): Double? {
         val H = mini.rows(); val W = mini.cols()
+        colorIcons[kind]?.let { return colorScore(mini, u, v, slack, it) }
         val cands = ArrayList<Pair<Mat, Mat?>>()
         val base = min(H, W) * SIZE_RATIO
         builtin[kind]?.forEach { ic ->

@@ -136,7 +136,7 @@ class TrackerCore(
     private fun healThr(m: Marker) = if (m.k == "lost-package") 0.75 else 0.85
 
     /** 가까이 가면 범위 원으로 바뀌는 종류 */
-    private val AREA_KINDS = setOf("lost-package")
+    private val AREA_KINDS = setOf("lost-package", "puzzle")
 
     class IconSeen(val m: Marker, val u: Double, val v: Double, val score: Double)
 
@@ -181,7 +181,8 @@ class TrackerCore(
             } else seenAgain.remove(s.m.id)
         }
         val todo = view.filter { it.m.id !in fnd }
-        val seen = settings.iconKindsOk.toMutableSet()   // 실제 미니맵에서 아이콘을 한 번이라도 본 종류
+        // 실제 미니맵에서 아이콘을 한 번이라도 본 종류. 미니 퀴즈는 실제 게임 캡처로 이미 확인한 색 판단이라 처음부터 믿음
+        val seen = (settings.iconKindsOk + "puzzle").toMutableSet()
         var changed = false
         for (s in todo) if (s.score >= thr(s.m) && seen.add(s.m.k)) changed = true
         if (changed) { settings.iconKindsOk = seen.sorted(); save() }
