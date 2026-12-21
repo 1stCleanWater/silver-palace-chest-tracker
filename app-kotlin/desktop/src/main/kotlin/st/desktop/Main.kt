@@ -95,7 +95,8 @@ private fun androidx.compose.ui.window.FrameWindowScope.MainUi(onSize: (Int) -> 
                 Btn(if (core?.settings?.running == true) "■ 감지" else "▶ 감지", core?.settings?.running == true) {
                     core?.let { AppState.setRunning(!it.settings.running) }
                 }
-                Btn("↶", false) { core?.let { if (it.undo() > 0) AppState.toast("되돌렸어요") } }
+                Btn("↶", false) { core?.undo() }
+                Btn("↶자동", false) { core?.undo(auto = true) }
                 Btn("◎", view.follow) { view.follow = !view.follow; if (view.follow) view.mini = false }
                 Btn("미니맵", view.mini) { view.mini = !view.mini; if (view.mini) view.follow = false }
                 Btn("⚙", showSettings) { showSettings = !showSettings }
@@ -184,7 +185,7 @@ private fun Settings(onSize: (Int) -> Unit, onOpacity: (Float) -> Unit) {
         Text("게임 미니맵 위치는 자동으로 찾아요. 위치가 이상하면 다시 찾게 하세요.", color = Color.Gray, fontSize = 11.sp)
         Btn("미니맵 다시 찾기", false) { AppState.refindMinimap() }
         Text("단축키 (게임 중에도 작동)", color = GOLD, fontSize = 12.sp)
-        Text("F8 근처 체크 · F9 되돌리기 · F10 자동 체크 켜기/끄기 · M 큰 지도 점 표시 · Esc 큰 지도 점 끄기\n" +
+        Text("F8 근처 체크 · F9 되돌리기(직접 체크) · Shift+F9 자동 체크 되돌리기 · F10 자동 체크 켜기/끄기 · M 큰 지도 점 표시 · Esc 큰 지도 점 끄기\n" +
             "Shift+끌기: 범위 체크 · 지도 점 클릭: 체크/해제 · 휠: 확대",
             color = Color.LightGray, fontSize = 11.sp)
         Text("기록", color = GOLD, fontSize = 12.sp)

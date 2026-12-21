@@ -130,6 +130,7 @@ class FloatingMap(private val svc: TrackerService) {
             val gap = { v: View -> addView(v, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(3f).toInt() }) }
             gap(btn("✓") { val m = Repo.core?.checkNearest(); if (m != null) map.flash(m) })
             gap(btn("↶") { Repo.core?.undo() })
+            gap(btn("↶A") { Repo.core?.undo(auto = true) })
             gap(runBtn)
             gap(btn("⤢") { sizeIdx = (sizeIdx + 1) % sizes.size; prefs.edit().putInt("size", sizeIdx).apply(); applySize() })
             gap(btn("–") { setCollapsed(true) })

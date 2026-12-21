@@ -72,22 +72,28 @@ class TrackerCore(
 
     fun toggle(id: Long) = mark(id, id !in found, "click")
 
-    fun undo(): Int {
+    /** 자동 체크를 되돌린 곳은 이번 실행 동안 다시 자동 체크하지 않음 (아이콘이 계속 안 보여 곧바로 또 체크되니까) */
+    private val autoBlocked: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** auto=false: 직접 한 체크(클릭·F8·범위)만, auto=true: 자동 체크(미니맵)만 되돌림 */
+    fun undo(auto: Boolean = false): Int {
         val last = synchronized(lock) {
-            // 직접 한 체크(클릭·F8·범위)를 먼저 되돌림. 그사이 자동 체크가 끼어도 방금 누른 게 풀리게
-            for (manualFirst in listOf(true, false)) {
-                val it = undoStack.indices.reversed().firstOrNull { i ->
-                    (!manualFirst || !undoStack[i].first) && undoStack[i].second.any { id -> id in foundSet }
-                } ?: continue
-                val e = undoStack.removeAt(it).second.filter { id -> id in foundSet }
-                foundSet.removeAll(e.toSet()); return@synchronized e
-            }
-            null
-        } ?: run { onToast("되돌릴 체크가 없어요"); return 0 }
-        logFn("되돌리기  ${last.size}개")
+            val i = undoStack.indices.reversed().firstOrNull { i ->
+                undoStack[i].first == auto && undoStack[i].second.any { id -> id in foundSet }
+            } ?: return@synchronized null
+            val e = undoStack.removeAt(i).second.filter { id -> id in foundSet }
+            foundSet.removeAll(e.toSet())
+            if (auto) autoBlocked.addAll(e)
+            e
+        } ?: run { onToast(if (auto) "되돌릴 자동 체크가 없어요" else "되돌릴 직접 체크가 없어요"); return 0 }
+        logFn("되돌리기${if (auto) "(자동)" else ""}  ${last.size}개")
         save()
         onMark(last, false, "undo")
-        onToast(if (last.size == 1) "체크를 취소했어요" else "범위 체크 ${last.size}개를 취소했어요")
+        onToast(when {
+            auto -> "자동 체크를 취소했어요 (이 점은 다시 자동 체크 안 함)"
+            last.size == 1 -> "체크를 취소했어요"
+            else -> "범위 체크 ${last.size}개를 취소했어요"
+        })
         return last.size
     }
 
@@ -193,6 +199,7 @@ class TrackerCore(
         // 분실 소포는 가까이 가면 아이콘 대신 금색 범위 원이 떠서 아이콘이 '없어진' 것처럼 보임 → 범위 원 안은 판단 안 함
         val area = if (todo.any { it.m.k in AREA_KINDS && it.score < thr(it.m) }) MiniVision.findGoldArea(mini) else null
         for (s in todo) {
+            if (s.m.id in autoBlocked) continue
             if (s.m.k !in seen) continue   // 그 종류 아이콘을 한 번도 못 봤으면 캡처가 잘못됐을 수 있으니 체크 안 함
             if (area != null && s.m.k in AREA_KINDS && hypot(s.u - area[0], s.v - area[1]) < area[2] * 1.4) {
                 miss[s.m.id] = 0; continue

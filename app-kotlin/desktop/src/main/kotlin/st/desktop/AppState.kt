@@ -292,7 +292,8 @@ object AppState {
                 val c = core ?: return
                 when (e.keyCode) {
                     NativeKeyEvent.VC_F8 -> c.checkNearest()
-                    NativeKeyEvent.VC_F9 -> c.undo()
+                    // F9: 직접 한 체크 되돌리기, Shift+F9: 자동 체크 되돌리기
+                    NativeKeyEvent.VC_F9 -> c.undo(auto = e.modifiers and NativeKeyEvent.SHIFT_MASK != 0)
                     NativeKeyEvent.VC_F10 -> setRunning(!c.settings.running)
                     // NumLock·CapsLock 은 무시하고 Shift/Ctrl/Alt/Win 만 확인
                     NativeKeyEvent.VC_M -> if (e.modifiers and (NativeKeyEvent.SHIFT_MASK or NativeKeyEvent.CTRL_MASK or
