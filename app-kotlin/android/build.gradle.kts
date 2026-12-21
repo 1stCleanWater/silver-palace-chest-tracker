@@ -12,8 +12,8 @@ android {
         applicationId = "st.tracker"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.3"   // GitHub 릴리스 태그 apk-<versionName> 과 맞춤 (앱 안 업데이트가 이걸로 비교)
+        versionCode = 4
+        versionName = "0.4"   // GitHub 릴리스 태그 apk-<versionName> 과 맞춤 (앱 안 업데이트가 이걸로 비교)
         ndk { abiFilters += listOf("arm64-v8a") }   // 요즘 폰은 전부 arm64
     }
     buildFeatures { compose = true }

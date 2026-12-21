@@ -128,9 +128,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val failed by Repo.failed.collectAsState()
             Step("지도 데이터", if (ready) "준비 완료" else status) {
                 progress?.let { LinearProgressIndicator(progress = { it }, Modifier.fillMaxWidth()) }
-                if (!ready && progress == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (!ready && !failed && progress == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (failed) Button(onClick = { Repo.retry(this@MainActivity) }) { Text("다시 시도") }
             }
 
             Step("설정", "") {
@@ -180,10 +182,10 @@ class MainActivity : ComponentActivity() {
             Spacer(Modifier.height(4.dp))
             Text("사용법", fontWeight = FontWeight.Bold)
             Text(
-                "• '지도' 탭: 끌어서 이동, 두 손가락으로 확대, 점을 눌러 체크/해제. 화면 읽기가 켜져 있으면 내 위치가 파란 점으로 나와요.\n" +
+                "• '지도' 탭: 끌어서 이동, 두 손가락으로 확대, 점을 눌러 체크/해제. 화면 읽기가 켜져 있으면 내 위치가 파란 점으로 나와요. 끌면 내 위치 따라가기가 꺼지고, 위쪽 '내 위치 따라가기'로 다시 켜요.\n" +
                     "• '표시 종류' 탭: 강적·전투·퀴즈·의뢰 등 지도에 보일 종류를 골라요.\n" +
                     "• 화면 읽기: 미니맵 위치는 자동으로 찾아요. 미니맵에 상자 아이콘이 안 보이면 먹은 걸로 체크해요 (보물상자·금고·분실 소포).\n" +
-                    "• 게임 위 지도: 위 막대를 끌어서 옮기기, 두 손가락 확대, 점을 눌러 체크. ✓ 근처 체크, ↶ 되돌리기, ■/▶ 자동 체크 끄기/켜기, ⤢ 크기, – 접기.\n" +
+                    "• 게임 위 지도: 위 막대나 지도를 한 손가락으로 끌어서 옮기기, 두 손가락 확대, 점을 눌러 체크. ✓ 근처 체크, ↶ 되돌리기, ■/▶ 자동 체크 끄기/켜기, ⤢ 크기, – 접기.\n" +
                     "• 새 버전이 나오면 이 화면 맨 위에 '업데이트' 버튼이 떠요.\n" +
                     "• 앱 버전 ${Updater.currentName(this@MainActivity)}",
                 color = Color.LightGray, fontSize = 13.sp,
