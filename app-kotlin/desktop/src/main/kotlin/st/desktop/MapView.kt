@@ -142,7 +142,7 @@ fun MapView(st: MapViewState) {
     LaunchedEffect(st.flashId) { if (st.flashId >= 0) { kotlinx.coroutines.delay(1200); st.flashId = -1 } }
 
     fun tf(size: Size): Tf {
-        val p = pos
+        val p = AppState.pos   // 클릭·휠 처리(pointerInput)는 처음 값만 잡고 있으니 매번 새로 읽음
         return if (st.mini && p != null) {
             val worldR = AppState.miniHalf * p.loc.scale
             val z = min(size.width, size.height) / 2 / (worldR * 1.1) * st.miniMul
