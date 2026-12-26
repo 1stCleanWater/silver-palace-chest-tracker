@@ -88,7 +88,30 @@ class WorldMap:
         self.last_scale = res["scale"]
         return res
 
-    def _solve(self, kp, matches, idx, w, h, min_inliers):
+    def locate_screen(self, bgr, min_inliers=25, max_w=960):
+        """게임 큰 지도(M) 화면 → 화면 픽셀을 월드 좌표로 바꾸는 M (2x3). 큰 지도가 아니면 None."""
+        if bgr is None or bgr.size == 0:
+            return None
+        f = min(1.0, max_w / bgr.shape[1])
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        if f < 1:
+            gray = cv2.resize(gray, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
+        gray = _prep(gray)
+        if not hasattr(self, "sift_screen"):  # 큰 지도는 특징점이 넘치니 개수를 제한해서 빠르게
+            self.sift_screen = cv2.SIFT_create(nfeatures=1200, contrastThreshold=0.02)
+        kp, de = self.sift_screen.detectAndCompute(gray, None)
+        if de is None or len(kp) < min_inliers:
+            return None
+        h, w = gray.shape
+        res = self._solve(kp, self.flann.knnMatch(de, k=2), None, w, h, min_inliers, check_scale=False)
+        if res is None:
+            return None
+        M = res["M"].copy()
+        M[:, :2] *= f   # 줄인 화면 → 원래 화면 픽셀 기준
+        res["M"], res["Minv"] = M, cv2.invertAffineTransform(M)
+        return res
+
+    def _solve(self, kp, matches, idx, w, h, min_inliers, check_scale=True):
         src, dst = [], []
         for m in matches:
             if len(m) == 2 and m[0].distance < 0.78 * m[1].distance:
@@ -106,7 +129,7 @@ class WorldMap:
         scale = math.hypot(M[0, 0], M[1, 0])
         if n < min_inliers or not (0.02 < scale < 30):
             return None
-        if self.last_scale and n < 20:
+        if check_scale and self.last_scale and n < 20:
             # 미니맵 배율은 거의 안 바뀌니 크게 다르면 오인식으로 본다
             r = scale / self.last_scale
             if r > 1.8 or r < 0.55:
@@ -152,11 +175,12 @@ class MinimapIcons:
 
     def __init__(self):
         self.builtin = {}   # 종류 → [BGR 원본 아이콘(원형 안쪽)]
-        self.user = []      # 사용자가 캡처한 BGR 템플릿 (크기 그대로)
+        self.user = []      # 사용자가 캡처한 BGR 템플릿 (크기 그대로, 보물상자용)
+        self.raw = {}       # 종류 → [(게임 미니맵에서 잘라 온 아이콘, 마스크, 크기/미니맵 짧은 변)]
 
     @property
     def tpls(self):  # 쓸 수 있는 아이콘이 하나라도 있는지
-        return bool(self.builtin) or bool(self.user)
+        return bool(self.builtin) or bool(self.user) or bool(self.raw)
 
     def load_builtin(self, mapping, base: Path):
         """mapping: 종류 → 파일 이름들. Raider King 핀 이미지(64x64)에서 테두리 안쪽만 쓴다."""
@@ -167,13 +191,25 @@ class MinimapIcons:
                 if im is not None:
                     self.builtin.setdefault(kind, []).append(im[12:52, 12:52, :3])
 
+    def load_raw(self, kind, path: Path, ref_side):
+        """게임 미니맵에서 잘라 온 아이콘. ref_side = 그 캡처 때 미니맵 영역 짧은 변(px).
+        흰 그림 부분과 그 둘레만 비교한다 (뒤에 깔린 지도는 매번 다르니까)."""
+        im = cv2.imread(str(path))
+        if im is None:
+            return
+        g = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
+        m = cv2.dilate((g > 140).astype(np.uint8) * 255, np.ones((5, 5), np.uint8))
+        self.raw.setdefault(kind, []).append((im, m, im.shape[0] / ref_side))
+
     def load(self, files, base: Path):
         self.user = [t for t in (cv2.imread(str(base / f)) for f in files) if t is not None]
 
     @staticmethod
     def _score(win, t, circle):
         m = None
-        if circle:
+        if isinstance(circle, np.ndarray):
+            m = circle
+        elif circle:
             sz = t.shape[0]
             m1 = np.zeros(t.shape[:2], np.uint8)
             cv2.circle(m1, (sz // 2, sz // 2), int(sz * 0.42), 255, -1)
@@ -190,7 +226,14 @@ class MinimapIcons:
             for f in (0.9, 1.0, 1.1):
                 sz = max(8, int(round(base * f)))
                 cands.append((cv2.resize(ic, (sz, sz), interpolation=cv2.INTER_AREA), True))
-        cands += [(t, False) for t in self.user]
+        if kind == "chest":
+            cands += [(t, False) for t in self.user]
+        for im, m, ratio in self.raw.get(kind, []):
+            for f in (0.9, 1.0, 1.1):
+                k = min(H, W) * ratio * f / im.shape[0]
+                sz = (max(8, int(round(im.shape[1] * k))), max(8, int(round(im.shape[0] * k))))
+                mm = cv2.resize(m, sz, interpolation=cv2.INTER_NEAREST)
+                cands.append((cv2.resize(im, sz, interpolation=cv2.INTER_AREA), cv2.merge([mm, mm, mm])))
         if not cands:
             return None
         best = 0.0
