@@ -13,7 +13,12 @@ data class Marker(
     val y: Double,
     val nm: String? = null,
     val cd: String? = null,   // 비밀번호 퀴즈(금고·잠긴 상자)의 비밀번호
+    val a: Int? = null,       // 지하(하수도) 표시면 하수도 번호
+    val f: Int? = null,       // 하수도 층
+    val man: Int? = null,     // 1 = 미니맵 자동 체크 안 함 (실버팰리스 맵스에서 가져온 것: 인스턴스·실내 등 미니맵에 안 뜨는 자리가 섞여 있음)
 ) {
+    val manual: Boolean get() = man == 1
+    val underground: Boolean get() = a != null
     /** 표시 종류 키. 전투·탐험·의뢰·출몰 구역은 세부 종류까지 나눠서 켜고 끔 */
     val key: String get() = if (s != null && k in GameData.SPLIT) "$k:$s" else k
 }
@@ -40,18 +45,21 @@ data class Kind(val key: String, val name: String, val group: String, val color:
 @Serializable
 data class Settings(
     var autoKinds: List<String> = listOf("chest"),
-    var showKinds: List<String> = listOf("chest", "lost-package", "collectible", "document", "teleporter", "fight:adversary"),
+    var showKinds: List<String> = listOf("chest", "lost-package", "collectible", "document", "teleporter", "stairs", "entrance", "waterway", "fight:adversary"),
     var running: Boolean = true,
     var iconScan: Boolean = true,
     var iconThreshold: Double = 0.72,
     var iconMisses: Int = 3,
     var iconZone: Double = 0.8,
     var iconKindsOk: List<String> = emptyList(),
+    var noAuto: List<Long> = emptyList(),   // 미니맵 자동 체크를 하지 않을 표시 (직접 체크만)
     var mmScale: Double? = null,
     var manualRadius: Double = 250.0,
     var hideFound: Boolean = true,
     var miniView: Boolean = true,
     var miniMul: Double = 1.0,
+    /** 마지막으로 지상에서 찾은 위치 (x, y). 지하에서 트래커를 켰을 때 어느 하수도인지 고르는 데 씀 */
+    var lastGround: List<Double>? = null,
 )
 
 @Serializable
@@ -79,7 +87,10 @@ object GameData {
     /** 받아야 하는 데이터 파일 */
     val DATA_FILES = listOf("loot", "move", "explore", "enemy")
     // 파일마다 id 가 겹칠 수 있어 새로 넣은 파일은 id 앞자리를 띄움 (loot·move 는 예전 기록 그대로)
-    private val ID_OFFSET = mapOf("explore" to 10_000_000_000L, "enemy" to 20_000_000_000L)
+    private val ID_OFFSET = mapOf("explore" to 10_000_000_000L, "enemy" to 20_000_000_000L, "sewer" to 30_000_000_000L)
+    /** 앱에 같이 넣은 지하(하수도) 표시 파일 (loreden /sp-map/sewers/markers-*.json, 좌표는 지상 지도 기준) */
+    const val SEWER_FILE = "sewer"
+    val SEWER_NAMES = mapOf(1 to "센터 원탑 하수도", 2 to "교회 남쪽 구역 하수도", 3 to "교회 북쪽 구역 하수도", 4 to "메도우구 하수도")
 
     /** files: 파일 이름 → 내용. 없는 파일은 건너뜀 */
     fun parseMarkers(files: Map<String, String>): List<Marker> {
@@ -108,7 +119,7 @@ object GameData {
         Kind("fight:hostages", "인질 구출", "전투", 0xFFF2A65A, glyph = "인"),
         Kind("fight:patrol", "위기 해결", "전투", 0xFFD9822B, glyph = "기"),
         Kind("fight:response", "특무 대책", "전투", 0xFFC2410C, glyph = "특"),
-        Kind("fight:zone", "전투 구역", "전투", 0xFFB45309, glyph = "전"),
+        Kind("fight:zone", "전투 구역", "전투", 0xFFB45309, glyph = "구"),
         Kind("fight", "기타 전투", "전투", 0xFFA16207, glyph = "투"),
         Kind("boss", "침식의 파도", "적", 0xFF9F1239, square = true, glyph = "파"),
         Kind("enemy-area:werewolves", "늑대인간 출몰 구역", "적", 0xFF7C3AED, glyph = "늑"),
@@ -126,6 +137,9 @@ object GameData {
         Kind("mailbox", "우체통", "탐사", 0xFFF472B6, glyph = "우"),
         Kind("duct", "통풍구", "탐사", 0xFF94A3B8, glyph = "통"),
         Kind("teleporter", "텔레포터", "이동", 0xFF2F78FF, square = true, checkable = false, glyph = "텔"),
+        Kind("stairs", "계단 (지하)", "이동", 0xFF9AA3B5, square = true, checkable = false, glyph = "계"),
+        Kind("entrance", "지하 입구", "이동", 0xFF818CF8, square = true, checkable = false, glyph = "입"),
+        Kind("waterway", "상승 수로", "이동", 0xFF93C5FD, square = true, checkable = false, glyph = "수"),
         Kind("dungeon", "던전", "이동", 0xFF1D4ED8, square = true, checkable = false, glyph = "던"),
         Kind("landmark", "랜드마크", "이동", 0xFF60A5FA, square = true, checkable = false, glyph = "랜"),
         Kind("sewer-entry", "하수도 출입구", "이동", 0xFF0EA5E9, square = true, checkable = false, glyph = "하"),
@@ -147,18 +161,37 @@ object GameData {
     )
     fun nameOf(m: Marker) = when {
         m.s == "safe" -> "도전자의 금고"
+        m.k == "chest" && m.s == "small" -> "일반 보물상자"
+        m.k == "chest" && m.s == "medium" -> "정교한 보물상자"
+        m.k == "chest" && m.s == "large" -> "진귀한 보물상자"
+        m.k == "chest" && m.s == "festive" -> "축제 보물상자 (하늘 상자)"
         m.k == "puzzle" && m.s in PUZZLES -> "미니 퀴즈 · " + PUZZLES.getValue(m.s!!).first
         else -> KIND_NAMES[m.key] ?: m.k
     }
     /** 마우스 올리면 보여 줄 글: 종류 · 이름 · 비밀번호 */
+    /** 유튜브 검색어: 게임 이름 + 장소 + 종류 (+ 이름) */
+    fun searchQuery(m: Marker): String {
+        val place = m.a?.let { (SEWER_NAMES[it] ?: "하수도") + (m.f?.let { f -> " 지하 ${f}층" } ?: " 지하") } ?: ""
+        val name = m.nm?.takeIf { it.isNotBlank() && m.k != "stairs" } ?: nameOf(m)
+        return listOf("실버 팰리스", place, name, if (m.k == "puzzle") "공략" else "위치").filter { it.isNotBlank() }.joinToString(" ")
+    }
+
     fun labelOf(m: Marker): String {
         val n = nameOf(m)
         return n + (m.nm?.takeIf { it.isNotBlank() && !n.endsWith(it) }?.let { " · $it" } ?: "") +
-            (m.cd?.takeIf { it.isNotBlank() }?.let { " · 비밀번호 $it" } ?: "")
+            (m.cd?.takeIf { it.isNotBlank() }?.let { " · 비밀번호 $it" } ?: "") +
+            (m.a?.let { " · 지하 " + (SEWER_NAMES[it] ?: "하수도") + (m.f?.let { f -> " ${f}층" } ?: "") } ?: "")
+    }
+    /** 점 색. 금고는 주황, 축제 보물상자는 하늘색 */
+    fun colorOf(m: Marker): Long? = when {
+        m.s == "safe" -> 0xFFE0703F
+        m.k == "chest" && m.s == "festive" -> 0xFF5CC8FF
+        else -> null
     }
     /** 점 안 글자. 금고와 퀴즈 세부 종류는 따로 */
     fun glyphOf(m: Marker) = when {
         m.s == "safe" -> "금"
+        m.k == "chest" && m.s == "festive" -> "축"
         m.k == "puzzle" && m.s in PUZZLES -> PUZZLES.getValue(m.s!!).second
         else -> KIND_BY_KEY[m.key]?.glyph ?: ""
     }

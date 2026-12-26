@@ -25,6 +25,7 @@ import android.widget.Toast
 import st.core.GameData
 import st.core.Marker
 import st.core.Position
+import st.core.Sewers
 import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.cos
@@ -67,6 +68,12 @@ class FloatingMap(private val svc: TrackerService) {
     }
 
     private var lastScreen = 0 to 0
+    /** 화면에서 이 창이 차지하는 자리 (왼, 위, 오른, 아래). 캡처한 화면에서 이 창을 빼려고 씀 */
+    @Volatile var bounds: IntArray? = null; private set
+    private fun updateBounds() {
+        val at = IntArray(2); root.getLocationOnScreen(at)
+        bounds = if (root.width > 0) intArrayOf(at[0], at[1], at[0] + root.width, at[1] + root.height) else null
+    }
 
     /** 창이 화면 밖으로 나가지 않게. 화면이 돌아가 크기가 바뀌어도 맞춰 줌 */
     private fun clampToScreen(update: Boolean) {
@@ -87,7 +94,7 @@ class FloatingMap(private val svc: TrackerService) {
         background = GradientDrawable().apply { setColor(Color.argb(225, 22, 24, 30)); cornerRadius = dp(10f) }
         setPadding(dp(4f).toInt(), dp(4f).toInt(), dp(4f).toInt(), dp(4f).toInt())
     }
-    private val count = TextView(ctx).apply { setTextColor(Color.rgb(232, 181, 74)); textSize = 12f; setPadding(dp(4f).toInt(), 0, dp(6f).toInt(), 0) }
+    private val count = TextView(ctx).apply { setTextColor(Color.rgb(232, 181, 74)); setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f); maxLines = 1; setPadding(dp(4f).toInt(), 0, dp(6f).toInt(), 0) }
     private val statusDot = TextView(ctx).apply { text = "●"; textSize = 11f; setTextColor(Color.GRAY) }
     private val statusText = TextView(ctx).apply { setTextColor(Color.LTGRAY); textSize = 10f; setPadding(dp(4f).toInt(), 0, 0, dp(2f).toInt()); maxLines = 2 }
     private val runBtn = btn("■") { toggleRunning() }
@@ -105,6 +112,7 @@ class FloatingMap(private val svc: TrackerService) {
                 params.x = (px + e.rawX - sx).toInt(); params.y = (py + e.rawY - sy).toInt()
                 clampToScreen(false)
                 wm.updateViewLayout(root, params)
+                root.post { updateBounds() }
             }
         }
         /** 옮겼으면 true (위치 저장) */
@@ -116,25 +124,45 @@ class FloatingMap(private val svc: TrackerService) {
     private val mover = Mover()
 
     private fun btn(t: String, onClick: () -> Unit) = TextView(ctx).apply {
-        text = t; textSize = 14f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+        text = t; setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f); setTextColor(Color.WHITE); gravity = Gravity.CENTER
         val p = dp(6f).toInt(); setPadding(p, dp(2f).toInt(), p, dp(2f).toInt())
         background = GradientDrawable().apply { setColor(Color.argb(255, 48, 52, 64)); cornerRadius = dp(6f) }
         setOnClickListener { onClick() }
     }
 
-    init {
-        val bar = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            addView(statusDot); addView(count)
-            val sp = View(ctx); addView(sp, LinearLayout.LayoutParams(0, 1, 1f))
-            val gap = { v: View -> addView(v, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(3f).toInt() }) }
-            gap(btn("✓") { val m = Repo.core?.checkNearest(); if (m != null) map.flash(m) })
-            gap(btn("↶") { Repo.core?.undo() })
-            gap(btn("↶A") { Repo.core?.undo(auto = true) })
-            gap(runBtn)
-            gap(btn("⤢") { sizeIdx = (sizeIdx + 1) % sizes.size; prefs.edit().putInt("size", sizeIdx).apply(); applySize() })
-            gap(btn("–") { setCollapsed(true) })
+    /** 층 버튼: 지상 → B1 → … → 지상 */
+    private val levelBtn: TextView = btn(Repo.levelLabel()) { Repo.nextLevel(); refreshLevel(); map.invalidate() }
+    private fun refreshLevel() { levelBtn.text = Repo.levelLabel() }
+
+    // 버튼 두 줄: 크기(⤢)·접기(–)는 첫 줄에 따로 둬서 창이 가장 작아도 잘리지 않음
+    private val sizeBtn = btn("⤢") { sizeIdx = (sizeIdx + 1) % sizes.size; prefs.edit().putInt("size", sizeIdx).apply(); applySize() }
+    private val foldBtn = btn("–") { setCollapsed(true) }
+    private val toolBtns = listOf(
+        btn("✓") { val m = Repo.core?.checkNearest(); if (m != null) map.flash(m) },
+        btn("↶") { Repo.core?.undo() },
+        btn("↶A") { Repo.core?.undo(auto = true) },
+        levelBtn, runBtn,
+    )
+    private val bar = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+    private val tools = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(3f).toInt(), 0, dp(2f).toInt()) }
+
+    /** 버튼을 오른쪽이나 왼쪽에 모아 다시 놓기 (앱 설정에서 고름) */
+    fun layoutBars() {
+        val right = Repo.buttonsRight(ctx)
+        val gap = { box: LinearLayout, v: View -> box.addView(v, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(3f).toInt() }) }
+        bar.removeAllViews(); tools.removeAllViews()
+        if (!right) { gap(bar, sizeBtn); gap(bar, foldBtn) }
+        bar.addView(statusDot); bar.addView(count)
+        if (right) {
+            bar.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+            gap(bar, sizeBtn); gap(bar, foldBtn)
         }
+        tools.gravity = (if (right) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
+        toolBtns.forEach { gap(tools, it) }
+    }
+
+    init {
+        layoutBars()
         // 위쪽 막대를 끌어서 창 옮기기, 접힌 상태에서는 눌러서 펼치기.
         // 누르는 순간(ACTION_DOWN)에 true 를 돌려줘야 끄는 동작(MOVE)이 계속 들어옴 (false 면 창이 안 움직였음)
         val drag = View.OnTouchListener { _, e ->
@@ -148,16 +176,23 @@ class FloatingMap(private val svc: TrackerService) {
         }
         bar.setOnTouchListener(drag); count.setOnTouchListener(drag); statusDot.setOnTouchListener(drag)
         root.addView(bar)
+        root.addView(tools)
         root.addView(statusText)
         mapBox.addView(map, FrameLayout.LayoutParams(-1, -1))
         root.addView(mapBox)
         applySize()
         refreshCount()
+        // 화면 끝에서 창이 커지면 버튼이 화면 밖으로 나가므로 화면 안으로 당김
+        root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (r - l != or - ol || b - t != ob - ot) root.post { clampToScreen(true); updateBounds() }
+        }
     }
 
     private fun applySize() {
         val s = dp(sizes[sizeIdx]).toInt()
         mapBox.layoutParams = LinearLayout.LayoutParams(s, s)
+        val px = dp(if (sizeIdx == 0) 3f else 6f).toInt(); val py = dp(2f).toInt()
+        toolBtns.forEach { it.setPadding(px, py, px, py) }
         root.requestLayout()
     }
 
@@ -165,10 +200,7 @@ class FloatingMap(private val svc: TrackerService) {
         collapsed = c
         val vis = if (c) View.GONE else View.VISIBLE
         mapBox.visibility = vis; statusText.visibility = vis
-        for (i in 0 until (root.getChildAt(0) as LinearLayout).childCount) {
-            val v = (root.getChildAt(0) as LinearLayout).getChildAt(i)
-            if (v !== statusDot && v !== count) v.visibility = vis
-        }
+        tools.visibility = vis; sizeBtn.visibility = vis; foldBtn.visibility = vis
     }
 
     private fun toggleRunning() {
@@ -187,15 +219,18 @@ class FloatingMap(private val svc: TrackerService) {
     }
 
     fun onStatus(s: String) {
+        updateBounds()
         statusText.text = s
         statusDot.setTextColor(if (s.startsWith("위치 인식")) Color.rgb(90, 210, 120) else Color.rgb(200, 160, 60))
     }
 
     fun onPosition(p: Position?) {
+        updateBounds()
         if (screenSize() != lastScreen) clampToScreen(true)   // 화면이 돌아갔으면 창을 화면 안으로
         val v = Repo.version.value
         if (v != lastVersion) { lastVersion = v; refreshCount() }
         if (p != null) map.me = p
+        refreshLevel()
         map.invalidate()
     }
 
@@ -213,6 +248,8 @@ class FloatingMap(private val svc: TrackerService) {
 
     /** 지도 그리기: 내 위치를 가운데에, 게임 미니맵과 같은 방향으로 */
     inner class MapView(c: Context) : View(c) {
+        private val dimPaint = Paint().apply { color = Color.argb(216, 16, 19, 24) }
+        private val sewerPaint = Paint(Paint.FILTER_BITMAP_FLAG)
         var me: Position? = null
         private val tiles = object : LruCache<Int, Bitmap>(24) {}
         private val loading = HashSet<Int>()
@@ -302,6 +339,16 @@ class FloatingMap(private val svc: TrackerService) {
             for (ty in y0..y1) for (tx in x0..x1) {
                 tile(ty * 100 + tx)?.let { canvas.drawBitmap(it, (tx * T).toFloat(), (ty * T).toFloat(), paint) }
             }
+            val lv = Repo.level.value
+            if (lv > 0) {
+                // 지하: 지상 지도는 어둡게 깔고 그 층 하수도 그림을 지상 좌표에 맞춰 그림
+                canvas.drawRect(0f, 0f, (GameData.COLS * T).toFloat(), (GameData.ROWS * T).toFloat(), dimPaint)
+                for (a in Sewers.AREAS) {
+                    if (a.floors < lv) continue
+                    val bmp = Repo.sewerBitmaps[a.img(lv)] ?: continue
+                    canvas.drawBitmap(bmp, Repo.sewerMatrix(a), sewerPaint)
+                }
+            }
             canvas.restore()
             // 표시들 (크기는 확대와 상관없이 같게)
             val found = core.found
@@ -309,6 +356,7 @@ class FloatingMap(private val svc: TrackerService) {
             val rad = dp(6.5f)
             for (m in core.markers) {
                 if (m.key !in core.settings.showKinds) continue
+                if (!Sewers.onLevel(m, lv)) continue
                 val isFound = m.id in found
                 val flashing = m.id == flashId && now < flashUntil
                 if (isFound && core.settings.hideFound && !flashing) continue
@@ -329,7 +377,7 @@ class FloatingMap(private val svc: TrackerService) {
             val core = Repo.core ?: return
             val p = me ?: return
             val z = zoom(p)
-            val hit = core.markers.filter { it.key in core.settings.showKinds && GameData.kindOf(it)?.checkable == true }
+            val hit = core.markers.filter { it.key in core.settings.showKinds && GameData.kindOf(it)?.checkable == true && Sewers.onLevel(it, Repo.level.value) }
                 .filter { !(it.id in core.found && core.settings.hideFound) }
                 .map { it to toScreen(p, z, it.x, it.y) }
                 .minByOrNull { (_, s) -> hypot(s[0] - x, s[1] - y) }

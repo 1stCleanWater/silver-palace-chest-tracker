@@ -159,6 +159,13 @@ class MainActivity : ComponentActivity() {
                     TrackerService.instance?.applyFloating()
                     tick.intValue++
                 }
+                val btnRight = Repo.buttonsRight(this@MainActivity)
+                Toggle("떠 있는 지도 버튼을 오른쪽에", if (btnRight) "버튼이 오른쪽에 모여요" else "버튼이 왼쪽에 모여요",
+                    btnRight, enabled = read && floating) { on ->
+                    Repo.setButtonsRight(this@MainActivity, on)
+                    TrackerService.instance?.refreshButtons()
+                    tick.intValue++
+                }
             }
 
             if (read) {
@@ -174,7 +181,11 @@ class MainActivity : ComponentActivity() {
                     "시작을 누르면 화면 녹화 확인 창이 떠요. '전체 화면'을 고르고 시작하세요") {
                     if (running) OutlinedButton(onClick = { TrackerService.stop(this@MainActivity); tick.intValue++ }) { Text("끄기") }
                     else Button(enabled = ready && (!floating || canOverlay()), onClick = {
-                        capture.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
+                        val mpm = getSystemService(MediaProjectionManager::class.java)
+                        // 안드로이드 14부터는 '앱 하나만'이 먼저 골라져 있어 게임 화면이 안 찍힐 수 있음 → 전체 화면으로 고정
+                        capture.launch(if (Build.VERSION.SDK_INT >= 34)
+                            mpm.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+                            else mpm.createScreenCaptureIntent())
                     }) { Text("시작") }
                 }
             }

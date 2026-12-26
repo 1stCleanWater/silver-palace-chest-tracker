@@ -56,9 +56,16 @@ object MarkerDraw {
         val kd = GameData.kindOf(m)
         val color = when {
             flashing -> Color.rgb(90, 220, 120)
-            m.s == "safe" -> Color.rgb(224, 112, 63)
-            else -> (kd?.color ?: 0xFFFFFFFF).toInt()
+            else -> (GameData.colorOf(m) ?: kd?.color ?: 0xFFFFFFFF).toInt()
         }
         draw(c, x, y, color, alpha, kd?.shape ?: Shape.CIRCLE, r, GameData.glyphOf(m), m.s != "safe" && kd?.glyphDark == true, density)
+        if (m.underground) {   // 지하 표시: 파란 점선 테두리
+            val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.STROKE; strokeWidth = 1.6f * density
+                this.color = Color.rgb(96, 165, 250); this.alpha = alpha
+                pathEffect = android.graphics.DashPathEffect(floatArrayOf(3f * density, 2.5f * density), 0f)
+            }
+            c.drawCircle(x, y, r * 1.75f, p)
+        }
     }
 }

@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import st.core.Sewers
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import st.core.GameData
@@ -59,6 +60,7 @@ fun AppMap() {
     val ctx = LocalContext.current
     val ver by Repo.version.collectAsState()
     val pos by Repo.pos.collectAsState()
+    val lv by Repo.level.collectAsState()
     val core = Repo.core
     var z by remember { mutableFloatStateOf(0.35f) }
     var cx by remember { mutableFloatStateOf(3660f) }
@@ -107,7 +109,7 @@ fun AppMap() {
                     val fnd = c.found
                     val hide = c.settings.hideFound
                     val hit = c.markers.asSequence()
-                        .filter { it.key in c.settings.showKinds && GameData.kindOf(it)?.checkable == true && !(hide && it.id in fnd) }
+                        .filter { it.key in c.settings.showKinds && GameData.kindOf(it)?.checkable == true && !(hide && it.id in fnd) && Sewers.onLevel(it, Repo.level.value) }
                         .map { it to Offset(size.width / 2 + ((it.x - cx) * z).toFloat(), size.height / 2 + ((it.y - cy) * z).toFloat()) }
                         .minByOrNull { (it.second - o).getDistance() }
                         ?.takeIf { (it.second - o).getDistance() < 18 * density } ?: return@detectTapGestures
@@ -122,7 +124,20 @@ fun AppMap() {
             val c = core ?: return@Canvas
             translate(size.width / 2, size.height / 2) {
                 scale(z, z, Offset.Zero) {
-                    translate(-cx, -cy) { drawTiles(tiles, cx, cy, z, size) }
+                    translate(-cx, -cy) {
+                        drawTiles(tiles, cx, cy, z, size)
+                        if (lv > 0) {
+                            // 지하: 지상 지도는 어둡게, 그 층 하수도 그림을 지상 좌표에 맞춰 그림
+                            drawRect(Color(0xD8101318), Offset.Zero, Size((GameData.COLS * GameData.TILE).toFloat(), (GameData.ROWS * GameData.TILE).toFloat()))
+                            val nc = drawContext.canvas.nativeCanvas
+                            val sp = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+                            for (a in Sewers.AREAS) {
+                                if (a.floors < lv) continue
+                                val bmp = Repo.sewerBitmaps[a.img(lv)] ?: continue
+                                nc.drawBitmap(bmp, Repo.sewerMatrix(a), sp)
+                            }
+                        }
+                    }
                 }
             }
             ver.hashCode()
@@ -132,6 +147,7 @@ fun AppMap() {
             val halfW = size.width / 2 / z; val halfH = size.height / 2 / z
             for (m in c.markers) {
                 if (m.key !in c.settings.showKinds) continue
+                if (!Sewers.onLevel(m, lv)) continue
                 val isFound = m.id in fnd
                 val flashing = m.id == flashId
                 if (isFound && c.settings.hideFound && !flashing) continue
@@ -156,6 +172,7 @@ fun AppMap() {
             }
             FilterChip(selected = follow, onClick = { follow = !follow }, label = { Text("내 위치 따라가기", fontSize = 11.sp) },
                 enabled = p != null)
+            FilterChip(selected = lv > 0, onClick = { Repo.nextLevel() }, label = { Text(Repo.levelLabel(lv), fontSize = 11.sp) })
         }
         Text("끌어서 이동 · 두 손가락 확대 · 점을 눌러 체크/해제", color = Color.Gray, fontSize = 11.sp,
             modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp)

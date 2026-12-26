@@ -1,5 +1,8 @@
 package st.desktop
 
+import st.core.Sewers
+import androidx.compose.ui.graphics.toComposeImageBitmap
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -92,7 +95,19 @@ fun main() {
                 if (pos is WindowPosition.Absolute && !AppState.bigWin) { p.win = listOf(pos.x.value.toInt(), pos.y.value.toInt()); AppState.savePrefs() }
             }
             MaterialTheme(colorScheme = darkColorScheme(primary = GOLD)) {
-                MainUi(onSize = { i -> p.sizeIdx = i; state.size = SIZES[i]; AppState.savePrefs() },
+                MainUi(onSize = { i ->
+                           p.sizeIdx = i; state.size = SIZES[i]; AppState.savePrefs()
+                           // 화면 끝에서 키우면 버튼이 화면 밖으로 나가므로 모니터 안으로 당김
+                           val sc = window.graphicsConfiguration.defaultTransform.scaleX.toFloat()
+                           val wr = Win.windowRect(window); val cur = state.position
+                           val mon = wr?.let { Win.monitorOf(it.x + it.w / 2, it.y + it.h / 2) }
+                           if (wr != null && mon != null && cur is WindowPosition.Absolute) {
+                               val nx = wr.x.coerceAtMost(mon.x + mon.w - (SIZES[i].width.value * sc).toInt()).coerceAtLeast(mon.x)
+                               val ny = wr.y.coerceAtMost(mon.y + mon.h - (SIZES[i].height.value * sc).toInt()).coerceAtLeast(mon.y)
+                               if (nx != wr.x || ny != wr.y)
+                                   state.position = WindowPosition(cur.x + ((nx - wr.x) / sc).dp, cur.y + ((ny - wr.y) / sc).dp)
+                           }
+                       },
                        onClose = { AppState.core?.save(); AppState.savePrefs(); exitApplication() },
                        onOpacity = { o -> p.opacity = o; window.opacity = o; AppState.savePrefs() })
             }
@@ -107,29 +122,55 @@ private fun androidx.compose.ui.window.FrameWindowScope.MainUi(onSize: (Int) -> 
     val core = AppState.core
     var showSettings by remember { mutableStateOf(false) }
     val view = remember { MapViewState() }
+    val right = AppState.prefs.listRight.also { v }
     Column(Modifier.fillMaxSize().background(PANEL)) {
         // 위쪽 막대: 끌어서 창 옮기기
         WindowDraggableArea {
-            Row(Modifier.fillMaxWidth().background(Color(0xFF0F1115)).padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("●", color = if (AppState.statusOk) Color(0xFF5AD278) else Color(0xFFC8A03C), fontSize = 11.sp)
-                Text(AppState.status, color = Color.LightGray, fontSize = 11.sp, maxLines = 1, modifier = Modifier.weight(1f))
-                Text(if (core == null) "" else "${core.chestFound}/${core.chestTotal}".also { v }, color = GOLD, fontSize = 12.sp)
-                Btn(if (core?.settings?.running == true) "■ 감지" else "▶ 감지", core?.settings?.running == true) {
-                    core?.let { AppState.setRunning(!it.settings.running) }
+            // 두 줄: 크기·설정·닫기는 첫 줄에 따로 둬서 창이 가장 작아도 잘리지 않음
+            Column(Modifier.fillMaxWidth().background(Color(0xFF0F1115)).padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val winBtns: @Composable () -> Unit = {
+                    Btn("⤢ 크기", false) {
+                        if (AppState.bigWin) AppState.bigWin = false else onSize((AppState.prefs.sizeIdx + 1) % SIZES.size)
+                    }
+                    Btn("⛶", AppState.bigWin) { AppState.bigWin = !AppState.bigWin }
+                    Btn("⚙", showSettings) { showSettings = !showSettings }
+                    Btn("✕", false) { onClose() }
                 }
-                Btn("↶", false) { core?.undo() }
-                Btn("↶자동", false) { core?.undo(auto = true) }
-                Btn("◎", view.follow) { view.follow = !view.follow; if (view.follow) view.mini = false }
-                Btn("미니맵", view.mini) { view.mini = !view.mini; if (view.mini) view.follow = false }
-                Btn("⛶", AppState.bigWin) { AppState.bigWin = !AppState.bigWin }
-                Btn("⚙", showSettings) { showSettings = !showSettings }
-                Btn("✕", false) { onClose() }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (!right) winBtns()
+                    Text("●", color = if (AppState.statusOk) Color(0xFF5AD278) else Color(0xFFC8A03C), fontSize = 11.sp)
+                    Text(AppState.status, color = Color.LightGray, fontSize = 11.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                    Text(if (core == null) "" else "${core.chestFound}/${core.chestTotal}".also { v }, color = GOLD, fontSize = 12.sp, maxLines = 1)
+                    if (right) winBtns()
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, if (right) Alignment.End else Alignment.Start)) {
+                    Btn(if (core?.settings?.running == true) "■ 감지" else "▶ 감지", core?.settings?.running == true) {
+                        core?.let { AppState.setRunning(!it.settings.running) }
+                    }
+                    Btn("↶", false) { core?.undo() }
+                    Btn("↶자동", false) { core?.undo(auto = true) }
+                    Btn("◎", view.follow) { view.follow = !view.follow; if (view.follow) view.mini = false }
+                    Btn("미니맵", view.mini) { view.mini = !view.mini; if (view.mini) view.follow = false }
+                }
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             MapView(view)
+            // 층 고르기 (게임 큰 지도 왼쪽 아래 층 목록처럼): 위에서부터 지상, 지하 1~4층
+            Column(Modifier.align(if (right) Alignment.BottomEnd else Alignment.BottomStart).padding(6.dp), verticalArrangement = Arrangement.spacedBy(3.dp),
+                horizontalAlignment = if (right) Alignment.End else Alignment.Start) {
+                for (lv in 0..Sewers.TOP) {
+                    Btn(if (lv == 0) "지상" else "지하 ${lv}층", AppState.level == lv) {
+                        AppState.level = lv
+                        // 지하에 있을 때 층을 직접 고르면 그 층으로 고정
+                        if (lv > 0 && (AppState.core?.pos?.level ?: 0) > 0) AppState.core?.setUnderFloor(lv)
+                    }
+                }
+            }
             if (showSettings) Settings(onSize, onOpacity)
+            PhotoView()
             Toast()
         }
     }
@@ -159,9 +200,15 @@ private fun Settings(onSize: (Int) -> Unit, onOpacity: (Float) -> Unit) {
     val swatch = MarkerPainter(androidx.compose.ui.text.rememberTextMeasurer(cacheSize = 64))
     val v = AppState.version
     val s = core.settings
+    val right = AppState.prefs.listRight.also { v }
     Column(Modifier.fillMaxSize().background(Color(0xF016181E)).verticalScroll(rememberScrollState()).padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = if (right) Alignment.End else Alignment.Start) {
         Text("설정", fontSize = 15.sp, color = Color.White)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("버튼·목록 위치", color = Color.LightGray, fontSize = 12.sp)
+            Btn("왼쪽", !right) { AppState.prefs.listRight = false; AppState.savePrefs(); AppState.version++ }
+            Btn("오른쪽", right) { AppState.prefs.listRight = true; AppState.savePrefs(); AppState.version++ }
+        }
         Text("지도에 표시할 것", color = GOLD, fontSize = 12.sp)
         Text("켜 둔 것만 트래커 지도와 게임 큰 지도(M)에 나와요. 이동 장소는 체크하지 않는 표시예요.", color = Color.Gray, fontSize = 11.sp)
         for ((group, kinds) in GameData.KINDS.groupBy { it.group }) {
@@ -221,5 +268,30 @@ private fun Settings(onSize: (Int) -> Unit, onOpacity: (Float) -> Unit) {
             AppState.toast(if (f == null) "가져올 기록 파일(python_state.json)이 없어요" else "기록 ${n}개를 가져왔어요")
         }
         Spacer(Modifier.width(1.dp))
+    }
+}
+
+
+/** 우클릭한 표시의 위치 사진을 트래커 위에 띄움. 사진을 누르면 다음 장, 마지막 장이나 ✕에서 닫힘 */
+@Composable
+private fun PhotoView() {
+    val list = AppState.photos
+    if (list.isEmpty()) return
+    val i = AppState.photoIdx.coerceIn(0, list.size - 1)
+    val img = remember(list[i]) {
+        runCatching { org.jetbrains.skia.Image.makeFromEncoded(list[i].readBytes()).toComposeImageBitmap() }.getOrNull()
+    }
+    Box(Modifier.fillMaxSize().background(Color(0xEE000000)).clickable {
+        if (i + 1 < list.size) AppState.photoIdx = i + 1 else AppState.photos = emptyList()
+    }) {
+        if (img != null) androidx.compose.foundation.Image(img, null, Modifier.fillMaxSize().padding(4.dp),
+            contentScale = androidx.compose.ui.layout.ContentScale.Fit)
+        else Text("사진을 열 수 없어요", color = Color.White, modifier = Modifier.align(Alignment.Center))
+        Row(Modifier.align(Alignment.TopEnd).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (list.size > 1) Text("${i + 1}/${list.size} · 누르면 다음", color = Color.White, fontSize = 11.sp,
+                modifier = Modifier.background(Color(0xAA000000), RoundedCornerShape(5.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
+            Btn("✕", false) { AppState.photos = emptyList() }
+        }
     }
 }

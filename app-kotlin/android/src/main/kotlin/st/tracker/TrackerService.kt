@@ -46,6 +46,7 @@ class TrackerService : Service() {
     /** 게임 미니맵 지도 원의 반지름 (미니맵 px) */
     @Volatile var miniHalf = 91.0
     private var failStreak = 0
+    private var noArrow = 0
     private var blackStreak = 0
     private var lastFind = 0L
 
@@ -84,6 +85,9 @@ class TrackerService : Service() {
         if (want && overlay == null) overlay = FloatingMap(this).also { it.show(); it.onStatus(status) }
         else if (!want && overlay != null) { overlay?.hide(); overlay = null }
     }
+
+    /** 떠 있는 지도의 버튼 위치(왼쪽/오른쪽)를 바로 반영 */
+    fun refreshButtons() { overlay?.layoutBars() }
 
     private fun startAsForeground() {
         val nm = getSystemService(NotificationManager::class.java)
@@ -171,13 +175,28 @@ class TrackerService : Service() {
                 }
                 blackStreak = 0
                 setStatus("미니맵 찾는 중…")
-                rect = MiniVision.findMinimap(padTo(bgr, w, h), core.world) ?: run {
+                // 떠 있는 지도도 화면에 같이 찍히므로 지우고 찾음 (우리 지도를 게임 미니맵으로 착각하지 않게)
+                val full = padTo(bgr, w, h)
+                overlay?.bounds?.let { o -> Imgproc.rectangle(full, org.opencv.core.Point(o[0].toDouble(), o[1].toDouble()),
+                    org.opencv.core.Point(o[2].toDouble(), o[3].toDouble()), org.opencv.core.Scalar(0.0, 0.0, 0.0), -1) }
+                val found = MiniVision.findMinimapEx(full, core.world)
+                full.release(); bgr.release()
+                if (found == null) {
                     setStatus("미니맵을 못 찾았어요. 게임 화면(미니맵이 보이는 곳)을 띄워 주세요"); return
                 }
-                mmRect = rect; failStreak = 0; miniHalf = rect.width / 2.0 * 0.92
+                rect = found.rect; core.minimapFound(found.scale)
+                mmRect = rect; failStreak = 0; noArrow = 0; miniHalf = rect.width / 2.0 * 0.92
                 Repo.log("미니맵 찾음 $rect (화면 ${w}x$h)")
             }
             if (rect.x + rect.width > w || rect.y + rect.height > h) { mmRect = null; return }
+            // 떠 있는 지도가 미니맵을 가리면 우리 지도를 보고 판단하게 되므로 멈추고 알려 줌
+            val o = overlay?.bounds
+            if (o != null && o[0] < rect.x + rect.width * 0.85 && o[2] > rect.x + rect.width * 0.15 &&
+                o[1] < rect.y + rect.height * 0.85 && o[3] > rect.y + rect.height * 0.15) {
+                setStatus("이 창이 게임 미니맵을 가려요. 옆으로 옮겨 주세요")
+                Repo.pos.value = null
+                return
+            }
             val mini = copyRegion(buf, rowStride, rect.x, rect.y, rect.width, rect.height)
             val p = core.step(mini)
             if (p == null) {
@@ -187,7 +206,11 @@ class TrackerService : Service() {
                 if (failStreak > 8) Repo.pos.value = null
             } else {
                 failStreak = 0
+                // 위치는 맞는데 가운데에 화살표가 계속 없으면 미니맵 영역이 어긋난 것 → 다시 찾기
+                noArrow = if (p.arrow) 0 else noArrow + 1
+                if (noArrow > 240) { noArrow = 0; mmRect = null }
                 setStatus(if (core.settings.running) "위치 인식 중 (신뢰도 ${p.loc.inliers})" else "위치 인식 중 · 자동 체크 꺼짐")
+                Repo.onAutoLevel(p.level)
                 main.post { overlay?.onPosition(p) }
                 Repo.pos.value = p
             }

@@ -196,7 +196,7 @@ class WorldMap private constructor(
         }.getOrNull()
 
         /** 월드 지도 전체(회색조) → 특징점. progress(done, total) */
-        fun build(gray: Mat, progress: (Int, Int) -> Unit = { _, _ -> }): WorldMap {
+        fun build(gray: Mat, offX: Double = 0.0, offY: Double = 0.0, progress: (Int, Int) -> Unit = { _, _ -> }): WorldMap {
             val sift = SIFT.create(0, 3, 0.02, 10.0, 1.6)
             val clahe = Imgproc.createCLAHE(2.0, Size(8.0, 8.0))
             val g = Mat().also { clahe.apply(gray, it) }
@@ -217,7 +217,7 @@ class WorldMap private constructor(
                     kp.toArray().forEachIndexed { i, k ->
                         val gx = k.pt.x + x0; val gy = k.pt.y + y0
                         if (gx >= x && gx < x + T && gy >= y && gy < y + T) {   // 겹친 부분 중복 제거
-                            pts.add(gx.toFloat()); pts.add(gy.toFloat())
+                            pts.add((gx + offX).toFloat()); pts.add((gy + offY).toFloat())
                             de.get(i, 0, row)
                             for (j in 0 until 128) b[j] = row[j].roundToInt().coerceIn(0, 255).toByte()
                             out.write(b)
@@ -405,35 +405,117 @@ object MiniVision {
         return doubleArrayOf((x0 + x1) / 2.0, (y0 + y1) / 2.0)
     }
 
+    /** 게임 미니맵 지도 원의 반지름 (월드 px). 화면 해상도가 달라도 미니맵이 보여 주는 범위는 같음 */
+    private const val MAP_R_WORLD = 111.0
+
+    /** 찾은 미니맵 영역과 그때 축척(월드 px / 미니맵 px) */
+    class FoundMinimap(val rect: Rect, val scale: Double, val inliers: Int, val ring: Double)
+
+    fun findMinimap(screen: Mat, world: WorldMap): Rect? = findMinimapEx(screen, world)?.rect
+
     /**
      * 게임 화면 전체에서 미니맵(둥근 지도)을 자동으로 찾는다. 폰마다 해상도·노치·UI 크기가 달라도 되게
-     * 왼쪽 위에서 원을 찾고, 그 안이 실제로 월드 지도와 맞는지 확인한 것 중 가장 확실한 걸 고른다.
+     * 1) 왼쪽 위에서 월드 지도와 맞는 자리를 찾고 (동그라미 후보 + 창 훑기)
+     * 2) 그 축척으로 미니맵 크기를 계산한 뒤, 그 크기의 둥근 테두리로 정확한 가운데를 맞춘다.
+     * 동그라미만 믿으면 미니맵을 품은 엉뚱한 큰 동그라미를 고르는 일이 많았음.
      */
-    fun findMinimap(screen: Mat, world: WorldMap): Rect? {
+    fun findMinimapEx(screen: Mat, world: WorldMap): FoundMinimap? {
         val W = screen.cols(); val H = screen.rows()
         val short = min(W, H)
         val rw = (W * 0.42).toInt(); val rh = (H * 0.55).toInt()
-        val region = screen.submat(0, rh, 0, rw)
-        val gray = Mat().also { Imgproc.cvtColor(region, it, Imgproc.COLOR_BGR2GRAY) }
-        Imgproc.medianBlur(gray, gray, 5)
+        val gray = Mat().also { Imgproc.cvtColor(screen.submat(0, rh, 0, rw), it, Imgproc.COLOR_BGR2GRAY) }
+        val blur = Mat(); Imgproc.medianBlur(gray, blur, 5)
         val circles = Mat()
-        Imgproc.HoughCircles(gray, circles, Imgproc.HOUGH_GRADIENT, 1.5, short * 0.05,
-            120.0, 45.0, (short * 0.06).toInt(), (short * 0.22).toInt())
-        var best: Pair<Rect, Int>? = null
-        val tried = ArrayList<DoubleArray>()
-        for (i in 0 until min(circles.cols(), 12)) {
-            val c = circles.get(0, i) ?: continue
-            if (tried.any { hypot(it[0] - c[0], it[1] - c[1]) < c[2] * 0.15 && kotlin.math.abs(it[2] - c[2]) < c[2] * 0.1 }) continue
-            tried.add(c)
-            // 지도 원의 지름 ≒ 영역 짧은 변의 0.92 (PC판 영역 기준과 맞춤)
-            val side = (c[2] * 2 / 0.92).roundToInt()
-            val r = Rect((c[0] - side / 2.0).roundToInt(), (c[1] - side / 2.0).roundToInt(), side, side)
-            if (r.x < 0 || r.y < 0 || r.x + r.width > W || r.y + r.height > H) continue
+        Imgproc.HoughCircles(blur, circles, Imgproc.HOUGH_GRADIENT, 1.5, short * 0.05,
+            120.0, 45.0, (short * 0.05).toInt(), (short * 0.22).toInt())
+        val hits = ArrayList<Pair<Rect, Located>>()
+        fun tryRect(x: Int, y: Int, side: Int, round: Boolean) {
+            val x0 = x.coerceIn(0, W - 1); val y0 = y.coerceIn(0, H - 1)
+            val r = Rect(x0, y0, min(side, W - x0), min(side, H - y0))
+            if (min(r.width, r.height) < 40) return
             world.lastScale = null
-            val loc = world.locate(screen.submat(r), true, minInliers = 12) ?: continue
-            if (best == null || loc.inliers > best.second) best = r to loc.inliers
+            world.locate(screen.submat(r), round, minInliers = 9)?.let { hits.add(r to it) }
+        }
+        for (i in 0 until min(circles.cols(), 8)) {
+            val c = circles.get(0, i) ?: continue
+            val side = (c[2] * 2 / 0.92).roundToInt()
+            tryRect((c[0] - side / 2.0).roundToInt(), (c[1] - side / 2.0).roundToInt(), side, true)
+        }
+        var best = refineBest(screen, gray, hits, world)
+        if (best == null || best.ring < 120) {   // 동그라미로 안 되면 왼쪽 위를 창으로 훑음
+            hits.clear()
+            val side = (short * 0.3).toInt(); val step = (side * 0.5).toInt()
+            var y = 0
+            while (y <= short * 0.2) {
+                var x = 0
+                while (x <= W * 0.2) { tryRect(x, y, side, false); x += step }
+                y += step
+            }
+            val b2 = refineBest(screen, gray, hits, world)
+            if (b2 != null && (best == null || b2.ring > best.ring)) best = b2
         }
         world.lastScale = null
-        return best?.takeIf { it.second >= 15 }?.first
+        listOf(gray, blur, circles).forEach { it.release() }
+        return best
+    }
+
+    private fun refineBest(screen: Mat, gray: Mat, hits: List<Pair<Rect, Located>>, world: WorldMap): FoundMinimap? {
+        var best: FoundMinimap? = null
+        for ((r, loc) in hits.sortedByDescending { it.second.inliers }.take(4)) {
+            val f = refineMinimap(screen, gray, r, loc, world) ?: continue
+            if (best == null || f.ring > best.ring) best = f
+            if (f.ring >= 120) break
+        }
+        return best
+    }
+
+    /** 지도와 맞은 자리(r) 근처에서 미니맵의 정확한 가운데와 크기 */
+    private fun refineMinimap(screen: Mat, gray: Mat, r: Rect, loc: Located, world: WorldMap): FoundMinimap? {
+        val R = MAP_R_WORLD / loc.scale
+        if (R < 25 || R > min(screen.cols(), screen.rows()) * 0.3) return null
+        val pad = (R * 0.6).toInt()
+        val x0 = max(0, r.x - pad); val y0 = max(0, r.y - pad)
+        val x1 = min(gray.cols(), r.x + r.width + pad); val y1 = min(gray.rows(), r.y + r.height + pad)
+        if (x1 - x0 < 40 || y1 - y0 < 40) return null
+        val g = ByteArray(gray.cols() * gray.rows()).also { gray.get(0, 0, it) }
+        val gw = gray.cols(); val gh = gray.rows()
+        /** 가운데 (cx,cy), 반지름 rr 둘레의 안팎 밝기 차이 (중간값: 일부만 가려져도 됨) */
+        fun ring(cx: Double, cy: Double, rr: Double): Double {
+            val d = max(1.5, rr * 0.025); val v = DoubleArray(60)
+            for (a in 0 until 60) {
+                val c = kotlin.math.cos(a * Math.PI / 30); val sn = kotlin.math.sin(a * Math.PI / 30)
+                fun px(q: Double): Int {
+                    val x = (cx + c * q).roundToInt(); val y = (cy + sn * q).roundToInt()
+                    return if (x < 0 || y < 0 || x >= gw || y >= gh) -1 else g[y * gw + x].toInt() and 255
+                }
+                val i = px(rr - d); val o = px(rr + d)
+                v[a] = if (i < 0 || o < 0) 0.0 else kotlin.math.abs(i - o).toDouble()
+            }
+            v.sort(); return v[24] + v[30] + v[36]
+        }
+        // 진짜 미니맵 테두리는 점수 130 이상, 다른 곳은 110 이하로 뚜렷이 갈림 → 근처를 촘촘히 훑어 제일 뚜렷한 원을 고름.
+        // (화살표 색으로 찾으면 바닥이 밝을 때 섞여서 놓침)
+        var bs = 0.0; var bx = 0.0; var by = 0.0; var br = R
+        fun look(cx: Double, cy: Double, rr: Double) { val v = ring(cx, cy, rr); if (v > bs) { bs = v; bx = cx; by = cy; br = rr } }
+        val st = max(1.0, R * 0.04)
+        var cy = y0 + R * 0.5
+        while (cy < y1 - R * 0.5) {
+            var cx = x0 + R * 0.5
+            while (cx < x1 - R * 0.5) { for (k in -2..3) look(cx, cy, R * (1 + 0.03 * k)); cx += st }
+            cy += st
+        }
+        val fx = bx; val fy = by; val fr = br; val f = max(0.5, R * 0.01)
+        for (i in -4..4) for (j in -4..4) for (k in -2..2) look(fx + i * f, fy + j * f, fr + k * f)
+        if (bs < 60) return null
+        val side = (R * 2 / 0.92).roundToInt()
+        val q = Rect((bx - side / 2.0).roundToInt().coerceAtLeast(0), (by - side / 2.0).roundToInt().coerceAtLeast(0), side, side)
+        if (q.x + q.width > screen.cols() || q.y + q.height > screen.rows()) return null
+        val mini = screen.submat(q)
+        // 테두리가 흐리면 가운데에 화살표도 있어야 함
+        if (bs < 120 && findArrow(mini)?.let { hypot(it[0] - side / 2.0, it[1] - side / 2.0) < R * 0.15 } != true) return null
+        world.lastScale = null
+        val l = world.locate(mini, true, minInliers = 9) ?: return null
+        if (kotlin.math.abs(l.scale / loc.scale - 1) > 0.1) return null   // 다른 곳과 우연히 맞은 것
+        return FoundMinimap(q, l.scale, l.inliers, bs)
     }
 }

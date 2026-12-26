@@ -34,9 +34,29 @@ object Repo {
     @Volatile var core: TrackerCore? = null
     /** 화면 읽기로 찾은 내 위치 (꺼져 있으면 null) */
     val pos = MutableStateFlow<st.core.Position?>(null)
+    /** 지도에 보여 줄 층: 0 = 지상, 1~ = 지하. 위치 인식이 층을 바꾸면 따라가고, 층 버튼으로 직접 고를 수도 있음 */
+    val level = MutableStateFlow(0)
+    @Volatile private var lastAutoLevel = 0
+    fun onAutoLevel(l: Int) { if (l != lastAutoLevel) { lastAutoLevel = l; level.value = l } }
+    fun nextLevel() {
+        level.value = (level.value + 1) % (st.core.Sewers.TOP + 1)
+        // 지하에 있을 때 층을 직접 고르면 그 층으로 고정 (지하 미니맵만으로는 층을 못 가름)
+        if (level.value > 0 && (core?.pos?.level ?: 0) > 0) { core?.setUnderFloor(level.value); lastAutoLevel = level.value }
+    }
+    fun levelLabel(l: Int = level.value) = if (l == 0) "지상" else "B$l"
+    /** 지하 층 그림 (파일 이름 → 그림) */
+    @Volatile var sewerBitmaps: Map<String, Bitmap> = emptyMap()
+    /** 하수도 그림 px → 지상 지도 좌표 */
+    fun sewerMatrix(a: st.core.SewerArea) = android.graphics.Matrix().apply {
+        val k = a.toCity
+        setValues(floatArrayOf(k[0].toFloat(), k[2].toFloat(), k[4].toFloat(), k[1].toFloat(), k[3].toFloat(), k[5].toFloat(), 0f, 0f, 1f))
+    }
 
     /** 앱 설정: 화면 읽기(자동 체크), 게임 위에 지도 띄우기 */
     private fun appPrefs(ctx: Context) = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
+    /** 떠 있는 지도의 버튼을 오른쪽에 모을지 (false 면 왼쪽) */
+    fun buttonsRight(ctx: Context) = appPrefs(ctx).getBoolean("buttonsRight", true)
+    fun setButtonsRight(ctx: Context, on: Boolean) = appPrefs(ctx).edit().putBoolean("buttonsRight", on).apply()
     fun readScreen(ctx: Context) = appPrefs(ctx).getBoolean("readScreen", true)
     fun setReadScreen(ctx: Context, on: Boolean) = appPrefs(ctx).edit().putBoolean("readScreen", on).apply()
     fun floating(ctx: Context) = appPrefs(ctx).getBoolean("floating", true)
@@ -140,11 +160,31 @@ object Repo {
             icons.addRaw("lost-package", bitmapToBgr(it), 182.0)
         }
         // 4) 표시 데이터와 저장된 체크 기록
-        val markers = GameData.parseMarkers(GameData.DATA_FILES.associateWith { File(dir, "$it.json").readText() })
+        val files = GameData.DATA_FILES.associateWith { File(dir, "$it.json").readText() } +
+            listOfNotNull(runCatching { GameData.SEWER_FILE to ctx.assets.open("sewer.json").use { it.readBytes().decodeToString() } }.getOrNull())
+        val markers = GameData.parseMarkers(files)
         val saved = runCatching { GameData.json.decodeFromString<SavedState>(stateFile.readText()) }.getOrDefault(SavedState())
         val core = TrackerCore(markers, world, icons, saved, ::saveState, ::log)
         core.onMark = { _, _, _ -> version.value++ }
         this.core = core
+        sewerBitmaps = st.core.Sewers.AREAS.flatMap { a -> (1..a.floors).map { a.img(it) } }.mapNotNull { n ->
+            runCatching { n to ctx.assets.open(n).use { BitmapFactory.decodeStream(it) } }.getOrNull()?.takeIf { it.second != null }?.let { it.first to it.second!! }
+        }.toMap()
+        // 지하 위치 인식 준비 (층마다 특징점, 처음 한 번만 만들고 저장)
+        Thread {
+            runCatching {
+                val fl = st.core.Sewers.AREAS.flatMap { a ->
+                    (1..a.floors).mapNotNull { f ->
+                        val bmp = sewerBitmaps[a.img(f)] ?: return@mapNotNull null
+                        val rgba = Mat(); Utils.bitmapToMat(bmp.copy(Bitmap.Config.ARGB_8888, false), rgba)
+                        val bgra = Mat().also { Imgproc.cvtColor(rgba, it, Imgproc.COLOR_RGBA2BGRA) }
+                        st.core.SewerMatcher.prepare(a, f, bgra)
+                    }
+                }
+                core.sewer = st.core.SewerMatcher(fl)
+                log("지하 위치 인식 준비 끝 (${fl.size}층)")
+            }.onFailure { log("지하 준비 실패: $it") }
+        }.apply { isDaemon = true }.start()
         ready.value = true
         version.value++
         status.value = "준비 완료"

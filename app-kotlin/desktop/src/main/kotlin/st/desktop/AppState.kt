@@ -19,6 +19,8 @@ import st.core.MiniVision
 import st.core.MinimapIcons
 import st.core.Position
 import st.core.SavedState
+import st.core.SewerMatcher
+import st.core.Sewers
 import st.core.TrackerCore
 import st.core.WorldMap
 import java.awt.Window
@@ -36,6 +38,7 @@ import kotlin.concurrent.thread
 @Serializable
 data class DesktopPrefs(
     var minimap: List<Int>? = null,      // x, y, w, h (화면 픽셀)
+    var listRight: Boolean = true,       // 버튼·층·설정 목록을 오른쪽에 모으기 (false 면 왼쪽)
     var goodSide: Int? = null,           // 위치 인식이 잘 되던 미니맵 크기
     var win: List<Int>? = null,          // 창 x, y (dp)
     var sizeIdx: Int = 1,
@@ -58,11 +61,19 @@ object AppState {
     var version by mutableIntStateOf(0)        // 체크가 바뀔 때마다 +1
     var pos by mutableStateOf<Position?>(null)
     var toast by mutableStateOf<Pair<String, Long>?>(null)
+    /** 트래커 위에 띄울 위치 사진 */
+    var photos by mutableStateOf<List<java.io.File>>(emptyList())
+    var photoIdx by mutableStateOf(0)
     var dots by mutableStateOf<List<Dot>>(emptyList())
     var dotsMon by mutableStateOf<PxRect?>(null)
     var bigmapOn by mutableStateOf(false)
     var bigWin by mutableStateOf(false)   // F7: 트래커 창을 화면 가득 (미니맵 자리는 비워 둠)
     var tiles by mutableStateOf<Map<Int, Image>>(emptyMap())
+    /** 지하 층 그림 (파일 이름 → 그림) */
+    var sewerImages by mutableStateOf<Map<String, Image>>(emptyMap())
+    /** 지도에 보여 줄 층: 0 = 지상, 1~ = 지하. 위치 인식이 층을 바꾸면 따라가고, 층 버튼으로 직접 고를 수도 있음 */
+    var level by mutableIntStateOf(0)
+    private var lastAutoLevel = 0
     @Volatile var core: TrackerCore? = null
     val prefs: DesktopPrefs = runCatching { GameData.json.decodeFromString<DesktopPrefs>(prefsFile.readText()) }.getOrDefault(DesktopPrefs())
     @Volatile var mainWindow: Window? = null
@@ -137,12 +148,32 @@ object AppState {
             val m = Imgcodecs.imdecode(org.opencv.core.MatOfByte(*s.readBytes()), Imgcodecs.IMREAD_COLOR)
             if (!m.empty()) icons.addRaw("lost-package", m, 182.0)
         }
-        val markers = GameData.parseMarkers(GameData.DATA_FILES.associateWith { File(dir, "$it.json").readText() })
+        val files = GameData.DATA_FILES.associateWith { File(dir, "$it.json").readText() } +
+            listOfNotNull(javaClass.getResourceAsStream("/sewer.json")?.use { GameData.SEWER_FILE to it.readBytes().decodeToString() })
+        val markers = GameData.parseMarkers(files)
         val saved = runCatching { GameData.json.decodeFromString<SavedState>(stateFile.readText()) }.getOrDefault(SavedState())
         val c = TrackerCore(markers, world, icons, saved, ::saveState, ::log)
         c.onMark = { _, _, _ -> version++; if (bigmapOn) refreshDots() }
         c.onToast = { toast(it) }
         core = c
+        sewerImages = Sewers.AREAS.flatMap { a -> (1..a.floors).map { a.img(it) } }.mapNotNull { n ->
+            javaClass.getResourceAsStream("/$n")?.use { s -> runCatching { n to Image.makeFromEncoded(s.readBytes()) }.getOrNull() }
+        }.toMap()
+        // 지하 위치 인식 준비 (층 그림을 미니맵과 맞춰 보는 방식)
+        Thread {
+            runCatching {
+                val fl = Sewers.AREAS.flatMap { a ->
+                    (1..a.floors).mapNotNull { f ->
+                        val bytes = javaClass.getResourceAsStream("/${a.img(f)}")?.use { it.readBytes() } ?: return@mapNotNull null
+                        val img = Imgcodecs.imdecode(org.opencv.core.MatOfByte(*bytes), Imgcodecs.IMREAD_UNCHANGED)
+                        SewerMatcher.prepare(a, f, img)
+                    }
+                }
+                c.sewer = SewerMatcher(fl)
+                dir.listFiles { f -> f.name.startsWith("sewer-") && f.name.endsWith(".bin") }?.forEach { it.delete() }
+                log("지하 위치 인식 준비 끝 (${fl.size}층)")
+            }.onFailure { log("지하 준비 실패: $it") }
+        }.apply { isDaemon = true }.start()
         ready = true
         version++
         status = "미니맵 찾는 중"
@@ -193,6 +224,7 @@ object AppState {
         miniHalf = minOf(r.w, r.h) / 2.0 * 0.92
         val mini = Win.grab(r) ?: return
         val p = c.step(mini)
+        if (p != null) recordSample(c, p, mini)
         mini.release()
         if (p == null) {
             failStreak++
@@ -200,10 +232,44 @@ object AppState {
         } else {
             failStreak = 0
             pos = p
+            if (p.level != lastAutoLevel) {
+                lastAutoLevel = p.level; level = p.level
+                log("층 바뀜: ${Sewers.levelName(p.level)}${p.area?.let { " (" + Sewers.BY_ID[it]?.name + ")" } ?: ""} 위치=(${p.x.toInt()},${p.y.toInt()}) 점수=${p.loc.inliers}${if (p.levelSure) "" else " 층 불확실"}")
+            }
             if (prefs.goodSide != r.w) { prefs.goodSide = r.w; savePrefs() }
             status = if (c.settings.running) "위치 인식 중 (신뢰도 ${p.loc.inliers})" else "위치 인식 중 · 자동 체크 꺼짐"
             statusOk = true
         }
+    }
+
+    // ---------- 미니맵 기록 (전투·의뢰 아이콘 모양 모으기용) ----------
+    private val sampleDir = File(dir, "samples")
+    private val sampleLast = HashMap<Long, Long>()
+    private var sampleCount = -1
+    private val SAMPLE_KINDS = setOf("fight", "quest", "task")
+
+    /** 전투·의뢰가 미니맵 안에 있으면 그 미니맵 화면을 samples 폴더에 저장. 점 하나당 3초에 한 장, 최대 1500장 */
+    private fun recordSample(c: TrackerCore, p: Position, mini: Mat) {
+        if (p.loc.inliers < 20 || !p.arrow) return
+        if (sampleCount < 0) { sampleDir.mkdirs(); sampleCount = sampleDir.list()?.size ?: 0 }
+        if (sampleCount >= 1500) return
+        val R = minOf(mini.cols(), mini.rows()) / 2.0 * 0.85
+        val worldR = R * p.loc.scale
+        val now = System.currentTimeMillis()
+        val fnd = c.found
+        val hits = ArrayList<String>()
+        for (m in c.markers) {
+            if (m.k !in SAMPLE_KINDS) continue
+            if (kotlin.math.abs(m.x - p.x) > worldR || kotlin.math.abs(m.y - p.y) > worldR) continue
+            val uv = p.loc.toMini(m.x, m.y)
+            if (kotlin.math.hypot(uv[0] - p.cu, uv[1] - p.cv) > R) continue
+            if (now - (sampleLast[m.id] ?: 0L) < 3000) continue
+            sampleLast[m.id] = now
+            hits.add("${m.k}-${m.s ?: "x"}-${m.id}-${uv[0].toInt()}-${uv[1].toInt()}${if (m.id in fnd) "-done" else ""}")
+        }
+        if (hits.isEmpty()) return
+        val name = SimpleDateFormat("MMdd-HHmmss", Locale.ROOT).format(Date(now)) + "_" + hits.take(4).joinToString("_") + ".png"
+        if (Imgcodecs.imwrite(File(sampleDir, name).path, mini)) sampleCount++
     }
 
     /** 게임 UI 크기를 바꿨거나 미니맵이 어긋나면 다시 찾기 */
@@ -235,6 +301,27 @@ object AppState {
         val mon = Win.gameMonitor()
         bmMon = mon; dotsMon = mon
         log("큰 지도 열림 $mon")
+        // 지하에 있으면 큰 지도 왼쪽 아래 층 목록에서 지금 층을 읽음
+        if (core?.pos?.level != 0) Thread {   // 지하이거나 아직 위치를 모를 때
+            repeat(6) { i ->
+                Thread.sleep(400)
+                val img = Win.grab(mon) ?: return@repeat
+                val (f, s, all) = Sewers.readFloor(img)
+                if (i == 0 || f != null) log("  큰 지도 층 읽기: ${f ?: "모름"} (${all.joinToString { "%.2f".format(it) }})")
+                if (i == 1) runCatching {   // 층 목록 맞추기용 견본 (한 번 열 때 한 장)
+                    File(dir, "samples").mkdirs()
+                    Imgcodecs.imwrite(File(dir, "samples/bigmap-${System.currentTimeMillis()}.png").path, img)
+                }
+                if (f != null) {
+                    core?.setUnderFloor(f)
+                    if (level != f) { level = f; lastAutoLevel = f }
+                    toast("지하 ${f}층으로 맞췄어요")
+                    runCatching { Imgcodecs.imwrite(File(dir, "samples/floor-$f-${System.currentTimeMillis()}.png").path,
+                        img.submat(Rect(0, (img.rows() * 0.6).toInt(), (img.cols() * 0.25).toInt(), (img.rows() * 0.4).toInt()))) }
+                    return@Thread
+                }
+            }
+        }.apply { isDaemon = true }.start()
         var fails = 0; var shown = false; var n = 0
         val t0 = System.currentTimeMillis()
         while (bigmapOn) {
@@ -262,6 +349,7 @@ object AppState {
             Thread.sleep(80)
         }
         log("큰 지도 닫힘 (${n}번)")
+        core?.relocateNow()   // 위치를 놓쳤으면 닫자마자 다시 찾음
         bigmapOn = false
         dots = emptyList(); bmLoc = null
         c.pausedUntil = System.currentTimeMillis() + 2000   // 닫힌 직후 미니맵 판단 잠깐 멈춤
@@ -273,12 +361,12 @@ object AppState {
         val mon = bmMon ?: return
         val kinds = c.areaKinds()   // 이동 장소는 게임 큰 지도에 이미 나오니 뺌
         val fnd = c.found
-        dots = c.markers.filter { it.key in kinds && it.id !in fnd }.mapNotNull { m ->
+        dots = c.markers.filter { it.key in kinds && it.id !in fnd && !it.underground }.mapNotNull { m ->
             val uv = loc.toMini(m.x, m.y)
             if (uv[0] < 0 || uv[1] < 0 || uv[0] >= mon.w || uv[1] >= mon.h) null
             else {
                 val kd = GameData.kindOf(m)
-                Dot(m.id, uv[0].toFloat(), uv[1].toFloat(), if (m.s == "safe") 0xFFE0703F else (kd?.color ?: 0xFFFFFFFF), kd?.shape ?: st.core.Shape.CIRCLE,
+                Dot(m.id, uv[0].toFloat(), uv[1].toFloat(), (GameData.colorOf(m) ?: kd?.color ?: 0xFFFFFFFF), kd?.shape ?: st.core.Shape.CIRCLE,
                     GameData.glyphOf(m), m.s != "safe" && kd?.glyphDark == true)
             }
         }

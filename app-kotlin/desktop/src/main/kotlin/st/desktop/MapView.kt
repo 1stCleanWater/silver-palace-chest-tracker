@@ -1,5 +1,6 @@
 package st.desktop
 
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -16,6 +17,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Matrix
+import androidx.compose.ui.graphics.drawscope.withTransform
+import st.core.Sewers
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -139,6 +143,7 @@ fun MapView(st: MapViewState) {
     val v = AppState.version
     val pos = AppState.pos
     val tiles = remember(AppState.tiles) { AppState.tiles.mapValues { it.value.toComposeImageBitmap() } }
+    val sewerImgs = remember(AppState.sewerImages) { AppState.sewerImages.mapValues { it.value.toComposeImageBitmap() } }
     val painter = MarkerPainter(rememberTextMeasurer(cacheSize = 64))
     LaunchedEffect(st.flashId) { if (st.flashId >= 0) { kotlinx.coroutines.delay(1200); st.flashId = -1 } }
 
@@ -154,7 +159,7 @@ fun MapView(st: MapViewState) {
 
     Canvas(Modifier.fillMaxSize().clipToBounds().pointerInput(Unit) {
         awaitPointerEventScope {
-            var down: Offset? = null; var moved = false; var shift = false
+            var down: Offset? = null; var moved = false; var shift = false; var right = false
             var startC = 0f to 0f
             while (true) {
                 val e = awaitPointerEvent()
@@ -163,6 +168,7 @@ fun MapView(st: MapViewState) {
                 when (e.type) {
                     PointerEventType.Press -> {
                         down = ch.position; moved = false; shift = e.keyboardModifiers.isShiftPressed
+                        right = e.buttons.isSecondaryPressed
                         val t = tf(sz); val (wx, wy) = t.toWorld(Offset(sz.width / 2, sz.height / 2))
                         startC = wx.toFloat() to wy.toFloat()
                     }
@@ -193,11 +199,29 @@ fun MapView(st: MapViewState) {
                                 val ids = idsInRect(c.markers, x1, y1, x2, y2, c.areaKinds(), c.found)
                                 if (ids.isEmpty()) AppState.toast("이 범위에는 체크할 게 없어요")
                                 else { c.markMany(ids); AppState.toast("✓ 범위 체크 ${ids.size}개 (F9로 되돌리기)") }
+                            } else if (!moved && right) {
+                                // 우클릭: 그 표시의 길찾기 영상이나 위치 사진을 엶 (지도에 보이는 점만)
+                                val hit = c.markers.asSequence()
+                                    .filter { it.key in c.settings.showKinds && Sewers.onLevel(it, AppState.level) }
+                                    .filter { !(c.settings.hideFound && it.id in c.found) }
+                                    .map { it to t.toScreen(it.x, it.y) }
+                                    .minByOrNull { (it.second - d).getDistance() }
+                                    ?.takeIf { (it.second - d).getDistance() < 12 }
+                                val vid = hit?.let { java.io.File(AppState.dir, "videos/${it.first.id}.mp4") }?.takeIf { it.isFile }
+                                val pics = hit?.let { photosOf(it.first.id) }.orEmpty()
+                                if (pics.isNotEmpty()) {
+                                    AppState.photos = pics; AppState.photoIdx = 0
+                                } else if (vid != null) {
+                                    runCatching { java.awt.Desktop.getDesktop().open(vid) }
+                                    AppState.toast("길찾기 영상 여는 중")
+                                } else if (hit != null) {
+                                    AppState.toast("이 표시는 사진·영상이 없어요")
+                                }
                             } else if (!moved) {
                                 val hide = c.settings.hideFound
                                 val fnd = c.found
                                 val hit = c.markers.asSequence()
-                                    .filter { it.key in c.settings.showKinds && GameData.kindOf(it)?.checkable == true && !(hide && it.id in fnd) }
+                                    .filter { it.key in c.settings.showKinds && GameData.kindOf(it)?.checkable == true && !(hide && it.id in fnd) && Sewers.onLevel(it, AppState.level) }
                                     .map { it to t.toScreen(it.x, it.y) }
                                     .minByOrNull { (it.second - d).getDistance() }
                                     ?.takeIf { (it.second - d).getDistance() < 12 }
@@ -231,6 +255,7 @@ fun MapView(st: MapViewState) {
     }) {
         drawRect(Color(0xFF1E2128))
         val c = AppState.core ?: run { return@Canvas }
+        val lv = AppState.level
         val t = tf(size)
         // 지도 타일
         val p = pos
@@ -238,7 +263,24 @@ fun MapView(st: MapViewState) {
         rotate((-angle).toFloat(), Offset(size.width / 2, size.height / 2)) {
             translate(size.width / 2, size.height / 2) {
                 scale(t.z.toFloat(), t.z.toFloat(), Offset.Zero) {
-                    translate((-t.cx).toFloat(), (-t.cy).toFloat()) { drawTiles(tiles, t, size) }
+                    translate((-t.cx).toFloat(), (-t.cy).toFloat()) {
+                        drawTiles(tiles, t, size)
+                        if (lv > 0) {
+                            // 지하: 지상 지도는 어둡게 깔고 그 층 하수도 그림을 지상 좌표에 맞춰 그림
+                            drawRect(Color(0xD8101318), Offset.Zero, Size((GameData.COLS * GameData.TILE).toFloat(), (GameData.ROWS * GameData.TILE).toFloat()))
+                            for (a in Sewers.AREAS) {
+                                if (a.floors < lv) continue
+                                val img = sewerImgs[a.img(lv)] ?: continue
+                                val k = a.toCity
+                                val mx = Matrix().apply {
+                                    this[0, 0] = k[0].toFloat(); this[0, 1] = k[1].toFloat()
+                                    this[1, 0] = k[2].toFloat(); this[1, 1] = k[3].toFloat()
+                                    this[3, 0] = k[4].toFloat(); this[3, 1] = k[5].toFloat()
+                                }
+                                withTransform({ transform(mx) }) { drawImage(img) }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -251,19 +293,23 @@ fun MapView(st: MapViewState) {
         val half = hypot(size.width, size.height) / 2 / t.z
         for (m in c.markers) {
             if (m.key !in c.settings.showKinds) continue
+            if (!Sewers.onLevel(m, lv)) continue
             val kd = GameData.kindOf(m)
             val isFound = m.id in fnd
             val flashing = m.id == st.flashId
             if (isFound && c.settings.hideFound && !flashing) continue
             if (abs(m.x - t.cx) > half || abs(m.y - t.cy) > half) continue
             val o = t.toScreen(m.x, m.y)
-            val col = when { flashing -> Color(0xFF5ADC78); m.s == "safe" -> Color(0xFFE0703F); else -> Color(kd?.color ?: 0xFFFFFFFF) }
+            val col = when { flashing -> Color(0xFF5ADC78); else -> Color(GameData.colorOf(m) ?: kd?.color ?: 0xFFFFFFFF) }
                 .copy(alpha = if (isFound && !flashing) 0.35f else 1f)
             drawKind(painter, o, col, kd?.shape ?: Shape.CIRCLE, r * if (t.z > 0.5) 1.2f else 1f,
                 GameData.glyphOf(m), m.s != "safe" && kd?.glyphDark == true)
+            // 지하 표시: 파란 점선 테두리
+            if (m.underground && lv == 0) drawCircle(Color(0xFF60A5FA).copy(alpha = col.alpha), r * 1.75f, o,
+                style = Stroke(1.6f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f, 2.5f))))
             if (hp != null) { val dd = (o - hp).getDistance(); if (dd < hovD) { hovD = dd; hov = m to o } }
         }
-        hov?.let { (m, o) -> drawLabel(painter, o, GameData.labelOf(m) + if (m.id in fnd) " (체크됨)" else "") }
+        hov?.let { (m, o) -> drawLabel(painter, o, GameData.labelOf(m) + (if (java.io.File(AppState.dir, "videos/${m.id}.mp4").isFile) " · 영상 있음(우클릭)" else if (photosOf(m.id).isNotEmpty()) " · 사진 있음(우클릭)" else "") + if (m.id in fnd) " (체크됨)" else "") }
         // 나
         if (p != null) {
             val o = t.toScreen(p.x, p.y)
@@ -332,3 +378,8 @@ fun BigMapOverlay() {
         }
     }
 }
+
+
+/** photos 폴더의 그 표시 위치 사진 (id_1.webp, id_2.webp ...) */
+internal fun photosOf(id: Long): List<java.io.File> =
+    java.io.File(AppState.dir, "photos").listFiles { f -> f.name.startsWith("${id}_") }?.sortedBy { it.name }.orEmpty()

@@ -47,6 +47,6 @@ python app.py
 
 ## 참고
 - 도전자의 금고는 미니맵 아이콘이 달라서 자동 판단에서 빠져요 → F8로 체크
-- 지하 지도는 아직 지원하지 않아요
-- 지도·마커 데이터: [loreden.org](https://loreden.org/games/silver-palace/map) · 상자 아이콘: [Raider King](https://raiderking.com/interactive-maps/silver-palace-interactive-map/) (실행할 때 받아 오며, 이 저장소에는 포함하지 않음)
+- 하수도(지하 1~4층)는 지도와 위치 표시를 지원하지만, 지상보다 위치를 놓치기 쉬워요. 놓치면 M으로 큰 지도를 한 번 열어 주세요
+- 지도·마커 데이터: [loreden.org](https://loreden.org/games/silver-palace/map) · 상자 아이콘: [Raider King](https://raiderking.com/interactive-maps/silver-palace-interactive-map/) (실행할 때 받아 와요. 하수도 지도 그림과 표시만 앱에 들어 있고, 출처는 loreden.org 예요)
 - loreden 사이트와 체크 기록을 주고받을 수 있어요 (설정 → loreden 사이트와 맞추기)
